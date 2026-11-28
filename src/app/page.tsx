@@ -1,69 +1,592 @@
-import Image from "next/image";
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { User } from "@supabase/supabase-js";
+import { createClient } from "@/lib/supabase/client";
+
+type Message = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+type Chat = {
+  id: string;
+  title: string;
+  updated_at: string;
+  messages?: Message[];
+};
 
 export default function Home() {
-  return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
+  const supabase = useMemo(() => createClient(), []);
+  const [user, setUser] = useState<User | null>(null);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [register, setRegister] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authMessage, setAuthMessage] = useState("");
+
+  const [chats, setChats] = useState<Chat[]>([]);
+  const [currentChat, setCurrentChat] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [streaming, setStreaming] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  // Load the current authentication session.
+  useEffect(() => {
+    let mounted = true;
+
+    supabase.auth.getUser().then(({ data }) => {
+      if (mounted) setUser(data.user);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!mounted) return;
+      const nextUser = session?.user ?? null;
+      setUser(nextUser);
+      if (!nextUser) {
+        setChats([]);
+        setMessages([]);
+        setCurrentChat(null);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, [supabase]);
+
+  // Load the user's cloud conversations.
+  const loadChats = useCallback(async () => {
+    const { data, error } = await supabase
+      .from("conversations")
+      .select("id,title,updated_at")
+      .order("updated_at", { ascending: false });
+
+    if (error) {
+      console.error(error);
+      return;
+    }
+
+    setChats(data || []);
+  }, [supabase]);
+
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+
+    supabase
+      .from("conversations")
+      .select("id,title,updated_at")
+      .order("updated_at", { ascending: false })
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (error) {
+          console.error(error);
+          return;
+        }
+        setChats(data || []);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [user, supabase]);
+
+  // Scroll to latest message.
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, loading]);
+
+  // Register or login.
+  async function handleAuth(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthLoading(true);
+    setAuthMessage("");
+
+    try {
+      if (register) {
+        const { data, error } = await supabase.auth.signUp({
+          email: email.trim(),
+          password,
+          options: { emailRedirectTo: window.location.origin },
+        });
+        if (error) throw error;
+
+        if (data.session) {
+          setAuthMessage("Account created successfully!");
+        } else {
+          setAuthMessage(
+            "Account created. Check your email to confirm your account, then sign in."
+          );
+        }
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password,
+        });
+        if (error) throw error;
+      }
+
+      setPassword("");
+    } catch (error: unknown) {
+      const msg =
+        error instanceof Error ? error.message : "Authentication failed.";
+      setAuthMessage(msg);
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  // Logout.
+  async function logout() {
+    await supabase.auth.signOut();
+    setChats([]);
+    setMessages([]);
+    setCurrentChat(null);
+  }
+
+  // Start new conversation.
+  function newChat() {
+    setCurrentChat(null);
+    setMessages([]);
+    setInput("");
+    setSidebarOpen(false);
+  }
+
+  // Open saved conversation.
+  async function openChat(id: string) {
+    const { data, error } = await supabase
+      .from("conversations")
+      .select("id,messages")
+      .eq("id", id)
+      .single();
+
+    if (error) {
+      alert("Could not load conversation.");
+      return;
+    }
+
+    setCurrentChat(data.id);
+    setMessages(data.messages || []);
+    setSidebarOpen(false);
+  }
+
+  // Delete conversation.
+  async function deleteChat(id: string) {
+    if (!confirm("Delete this conversation permanently?")) {
+      return;
+    }
+
+    const { error } = await supabase
+      .from("conversations")
+      .delete()
+      .eq("id", id);
+
+    if (error) {
+      alert(error.message);
+      return;
+    }
+
+    if (currentChat === id) {
+      newChat();
+    }
+
+    await loadChats();
+  }
+
+  // Send prompt to the secure server API and stream the response live.
+  async function sendMessage(text?: string) {
+    const prompt = (text ?? input).trim();
+    if (!prompt || loading || !user) return;
+
+    setInput("");
+    setMessages((previous) => [
+      ...previous,
+      { role: "user", content: prompt },
+    ]);
+    setLoading(true);
+    setStreaming(false);
+
+    let hasAssistantBubble = false;
+
+    try {
+      const { data: sessionData, error: sessionError } =
+        await supabase.auth.getSession();
+
+      if (sessionError || !sessionData.session) {
+        throw new Error("Your session expired. Please sign in again.");
+      }
+
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sessionData.session.access_token}`,
+        },
+        body: JSON.stringify({
+          message: prompt,
+          chatId: currentChat,
+        }),
+      });
+
+      if (!response.ok) {
+        const errorBody = await response.json().catch(() => null);
+        throw new Error(errorBody?.error || "AI request failed.");
+      }
+
+      if (!response.body) {
+        throw new Error("Empty response stream.");
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line) continue;
+
+          const event = JSON.parse(line) as {
+            delta?: string;
+            done?: boolean;
+            chatId?: string;
+            error?: string;
+          };
+
+          if (event.error) {
+            throw new Error(event.error);
+          }
+
+          if (event.delta) {
+            const deltaText = event.delta;
+            if (!hasAssistantBubble) {
+              hasAssistantBubble = true;
+              setStreaming(true);
+              setMessages((previous) => [
+                ...previous,
+                { role: "assistant", content: deltaText },
+              ]);
+            } else {
+              setMessages((previous) => {
+                const updated = [...previous];
+                const last = updated[updated.length - 1];
+                if (last && last.role === "assistant") {
+                  updated[updated.length - 1] = {
+                    ...last,
+                    content: last.content + deltaText,
+                  };
+                }
+                return updated;
+              });
+            }
+          }
+
+          if (event.done && event.chatId) {
+            const savedId = event.chatId;
+            setCurrentChat(savedId);
+            setChats((previous) => {
+              const existing = previous.find((c) => c.id === savedId);
+              const now = new Date().toISOString();
+              if (existing) {
+                return [
+                  { ...existing, updated_at: now },
+                  ...previous.filter((c) => c.id !== savedId),
+                ];
+              }
+              return [
+                { id: savedId, title: prompt.slice(0, 70), updated_at: now },
+                ...previous,
+              ];
+            });
+          }
+        }
+      }
+    } catch (error: unknown) {
+      const msg =
+        error instanceof Error ? error.message : "AI request failed.";
+      setMessages((previous) => {
+        if (hasAssistantBubble) {
+          const updated = [...previous];
+          const last = updated[updated.length - 1];
+          if (last && last.role === "assistant") {
+            updated[updated.length - 1] = {
+              ...last,
+              content:
+                (last.content ? last.content + "\n\n" : "") +
+                "Sorry, an error occurred: " +
+                msg,
+            };
+          }
+          return updated;
+        }
+        return [
+          ...previous,
+          {
+            role: "assistant",
+            content: "Sorry, an error occurred: " + msg,
+          },
+        ];
+      });
+    } finally {
+      setLoading(false);
+      setStreaming(false);
+    }
+  }
+
+  // Not signed in: show authentication screen.
+  if (!user) {
+    return (
+      <main className="auth-page">
+        <div className="auth-card">
+          <div className="brand-logo">✦ ASTRION</div>
+          <p className="auth-subtitle">Intelligence without limits.</p>
+          <h1>{register ? "Create your account" : "Welcome back"}</h1>
+          <p className="muted">
+            {register
+              ? "Join the next generation of AI."
+              : "Sign in to your AI workspace."}
+          </p>
+
+          <form onSubmit={handleAuth}>
+            <input
+              type="email"
+              placeholder="Email address"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+            <input
+              type="password"
+              placeholder="Password (minimum 8 characters)"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              minLength={8}
+              required
+            />
+            <button className="primary-button" disabled={authLoading}>
+              {authLoading
+                ? "Please wait..."
+                : register
+                  ? "Create Account"
+                  : "Sign In"}
+            </button>
+          </form>
+
+          {authMessage && <p className="auth-message">{authMessage}</p>}
+
+          <p className="switch-text">
+            {register ? "Already have an account?" : "New to ASTRION?"}
+            <button
+              type="button"
+              onClick={() => {
+                setRegister(!register);
+                setAuthMessage("");
+              }}
             >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+              {register ? "Sign in" : "Create account"}
+            </button>
           </p>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
       </main>
-    </div>
+    );
+  }
+
+  // Main application.
+  return (
+    <main className="app-shell">
+      {sidebarOpen && (
+        <button
+          className="mobile-overlay"
+          onClick={() => setSidebarOpen(false)}
+          aria-label="Close sidebar"
+        />
+      )}
+
+      <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
+        <div className="brand">
+          <span>✦</span> ASTRION
+        </div>
+
+        <button className="new-chat" onClick={newChat}>
+          ＋ New conversation
+        </button>
+
+        <div className="history-label">YOUR CONVERSATIONS</div>
+
+        <div className="chat-list">
+          {chats.map((chat) => (
+            <div
+              className={`chat-row ${
+                currentChat === chat.id ? "selected" : ""
+              }`}
+              key={chat.id}
+            >
+              <button
+                className="chat-title"
+                onClick={() => openChat(chat.id)}
+              >
+                {chat.title}
+              </button>
+              <button
+                className="delete-button"
+                onClick={() => deleteChat(chat.id)}
+                aria-label="Delete conversation"
+              >
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+
+        <div className="account-area">
+          <div className="account-avatar">
+            {user.email?.[0]?.toUpperCase() || "A"}
+          </div>
+          <div className="account-email">{user.email}</div>
+          <button onClick={logout} className="logout-button">
+            Log out ↗
+          </button>
+        </div>
+      </aside>
+
+      <section className="main-panel">
+        <header className="topbar">
+          <button
+            className="menu-button"
+            onClick={() => setSidebarOpen(true)}
+            aria-label="Open sidebar"
+          >
+            ☰
+          </button>
+          <div className="topbar-brand">ASTRION AI</div>
+          <div className="status">
+            <span />
+            Gemini connected
+          </div>
+        </header>
+
+        {messages.length === 0 ? (
+          <section className="welcome">
+            <div className="welcome-icon">✦</div>
+            <h1>Where should we begin?</h1>
+            <p>Your ideas deserve intelligent answers.</p>
+
+            <div className="prompt-grid">
+              {[
+                [
+                  "✧",
+                  "YouTube ideas",
+                  "Give me 10 viral YouTube Shorts ideas.",
+                ],
+                ["⌘", "Programming", "Teach me JavaScript step by step."],
+                [
+                  "◈",
+                  "Creative writing",
+                  "Write a funny original comedy story.",
+                ],
+                [
+                  "✦",
+                  "Explore AI",
+                  "Explain how artificial intelligence works.",
+                ],
+              ].map(([icon, title, prompt]) => (
+                <button
+                  key={title}
+                  onClick={() => sendMessage(prompt)}
+                  className="prompt-card"
+                >
+                  <span>{icon}</span>
+                  {title}
+                </button>
+              ))}
+            </div>
+          </section>
+        ) : (
+          <section className="messages">
+            {messages.map((message, index) => (
+              <article
+                key={index}
+                className={`message ${
+                  message.role === "user" ? "user-message" : ""
+                }`}
+              >
+                <div className="message-icon">
+                  {message.role === "assistant" ? "✦" : "U"}
+                </div>
+                <div className="message-body">
+                  <strong>
+                    {message.role === "assistant" ? "ASTRION AI" : "YOU"}
+                  </strong>
+                  <div className="message-content">{message.content}</div>
+                </div>
+              </article>
+            ))}
+
+            {loading && !streaming && (
+              <div className="thinking">
+                <span className="thinking-dot" />
+                ASTRION is thinking...
+              </div>
+            )}
+
+            <div ref={bottomRef} />
+          </section>
+        )}
+
+        <div className="composer-area">
+          <form
+            className="composer"
+            onSubmit={(e) => {
+              e.preventDefault();
+              sendMessage();
+            }}
+          >
+            <textarea
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="Message ASTRION AI..."
+              rows={2}
+              maxLength={12000}
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing
+                ) {
+                  e.preventDefault();
+                  sendMessage();
+                }
+              }}
+            />
+            <div className="composer-bottom">
+              <span>AI can make mistakes. Verify important information.</span>
+              <button
+                type="submit"
+                disabled={loading || !input.trim()}
+                aria-label="Send message"
+              >
+                ↑
+              </button>
+            </div>
+          </form>
+          <p className="footer-note">ASTRION AI · Powered by Gemini</p>
+        </div>
+      </section>
+    </main>
   );
 }

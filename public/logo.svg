@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="16" fill="#0d1220" />
+  <rect x="1.5" y="1.5" width="61" height="61" rx="14.5" stroke="#263047" stroke-width="3" />
+  <path
+    d="M32 10L37.2 26.8L54 32L37.2 37.2L32 54L26.8 37.2L10 32L26.8 26.8L32 10Z"
+    fill="url(#astrion-grad)"
+  />
+  <defs>
+    <linearGradient id="astrion-grad" x1="10" y1="10" x2="54" y2="54" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#aa9eff" />
+      <stop offset="1" stop-color="#8775ff" />
+    </linearGradient>
+  </defs>
+</svg>
