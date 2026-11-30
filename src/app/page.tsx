@@ -24,11 +24,29 @@ type McqQuiz = {
   questions: McqQuestion[];
 };
 
+type VideoScene = {
+  label: string;
+  camera: string;
+  prompt: string;
+};
+
+type VideoDirectorPack = {
+  title: string;
+  aspectRatio: "16:9" | "9:16" | "1:1";
+  hook: string;
+  motionPrompt: string;
+  scenes: VideoScene[];
+  voiceover: string;
+  caption: string;
+};
+
 type Message = {
   role: "user" | "assistant";
   content: string;
   image?: string;
   mcqs?: McqQuiz;
+  video?: string;
+  videoPack?: VideoDirectorPack;
 };
 
 type Chat = {
@@ -109,6 +127,34 @@ function isMcqIntent(text: string): boolean {
     return true;
   }
   return false;
+}
+
+function isVideoIntent(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (/^(how|what|why|when|who|explain|tell me about)\b/i.test(trimmed)) {
+    return false;
+  }
+  // Route explicit text-prompt / script requests to chat instead of GPU video generation.
+  if (
+    /\b(prompts?|scripts?|ideas?|titles?|captions?|hashtags?|story)\b/i.test(
+      trimmed
+    ) &&
+    /\b(write|give|likh|batao|suggest)\b/i.test(trimmed)
+  ) {
+    return false;
+  }
+  if (/\bprompts?\b/i.test(trimmed)) {
+    return false;
+  }
+  return (
+    /\b(ai\s+videos?|videos?|shorts?|reels?|animation|animate|clip)\b/i.test(
+      trimmed
+    ) &&
+    /\b(make|create|generate|render|animate|banao|bnao|banado|bana\s+do|dikhao|turn)\b/i.test(
+      trimmed
+    )
+  );
 }
 
 function isImageIntent(text: string): boolean {
@@ -519,6 +565,7 @@ function GeneratedImageCard({
   index,
   onZoom,
   onRegenerate,
+  onAnimate,
   disabled,
 }: {
   src: string;
@@ -526,6 +573,7 @@ function GeneratedImageCard({
   index: number;
   onZoom: (url: string) => void;
   onRegenerate?: () => void;
+  onAnimate?: () => void;
   disabled?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
@@ -557,6 +605,16 @@ function GeneratedImageCard({
         >
           ↓ Download Image
         </a>
+        {onAnimate && (
+          <button
+            type="button"
+            className="download-image-btn"
+            disabled={disabled}
+            onClick={onAnimate}
+          >
+            🎬 Animate
+          </button>
+        )}
         {onRegenerate && (
           <button
             type="button"
@@ -568,6 +626,127 @@ function GeneratedImageCard({
           </button>
         )}
       </div>
+    </div>
+  );
+}
+
+function GeneratedVideoCard({
+  video,
+  pack,
+  index,
+  onRegenerate,
+  disabled,
+}: {
+  video?: string;
+  pack?: VideoDirectorPack;
+  index: number;
+  onRegenerate?: () => void;
+  disabled?: boolean;
+}) {
+  const [showPack, setShowPack] = useState(!video);
+  const [copiedScene, setCopiedScene] = useState<string | null>(null);
+
+  return (
+    <div className="generated-video-wrap">
+      {video ? (
+        <video
+          src={video}
+          controls
+          autoPlay
+          loop
+          muted
+          playsInline
+          className="generated-video"
+        />
+      ) : (
+        <div className="image-fallback-note">
+          Free GPU video queue is busy right now. Copy the Google Flow / Veo scenes below or tap Regenerate Video.
+        </div>
+      )}
+
+      <div className="image-card-actions">
+        {video && (
+          <a
+            href={video}
+            download={`astrion-video-${index + 1}.mp4`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="download-image-btn"
+          >
+            ↓ Download MP4
+          </a>
+        )}
+        {onRegenerate && (
+          <button
+            type="button"
+            className="download-image-btn"
+            disabled={disabled}
+            onClick={onRegenerate}
+          >
+            ↻ Regenerate Video
+          </button>
+        )}
+        {pack && (
+          <button
+            type="button"
+            className="download-image-btn"
+            onClick={() => setShowPack((prev) => !prev)}
+          >
+            {showPack ? "Hide Flow / Veo Pack" : "🎬 Google Flow / Veo Pack"}
+          </button>
+        )}
+      </div>
+
+      {pack && showPack && (
+        <div className="video-pack-card">
+          <div className="video-pack-top">
+            <div>
+              <span className="mcq-tag">GOOGLE FLOW · VEO DIRECTOR PACK ({pack.aspectRatio})</span>
+              <h4>{pack.title}</h4>
+            </div>
+          </div>
+
+          <p className="video-pack-hook">
+            <strong>Hook:</strong> {pack.hook}
+          </p>
+
+          <div className="video-pack-scenes">
+            {pack.scenes.map((scene, sIdx) => {
+              const keyId = `scene-${sIdx}`;
+              return (
+                <div className="video-scene-item" key={sIdx}>
+                  <div className="video-scene-head">
+                    <span>
+                      <strong>{scene.label}</strong> · {scene.camera}
+                    </span>
+                    <button
+                      type="button"
+                      className="admin-mini-btn"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(scene.prompt);
+                        setCopiedScene(keyId);
+                        setTimeout(() => setCopiedScene(null), 1500);
+                      }}
+                    >
+                      {copiedScene === keyId ? "Copied ✓" : "Copy Prompt"}
+                    </button>
+                  </div>
+                  <p className="video-scene-prompt">{scene.prompt}</p>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="video-pack-extra">
+            <div>
+              <strong>Voiceover &amp; SFX:</strong> {pack.voiceover}
+            </div>
+            <div>
+              <strong>Caption &amp; Tags:</strong> {pack.caption}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -587,15 +766,20 @@ export default function Home() {
   const [input, setInput] = useState("");
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [attachedDoc, setAttachedDoc] = useState<AttachedDoc | null>(null);
+  const [composerMode, setComposerMode] = useState<
+    "auto" | "video" | "image" | "mcqs"
+  >("auto");
+  const [videoRatio, setVideoRatio] = useState<"16:9" | "9:16" | "1:1">("9:16");
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [chatSearch, setChatSearch] = useState("");
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [copiedMsgIndex, setCopiedMsgIndex] = useState<number | null>(null);
   const [speakingMsgIndex, setSpeakingMsgIndex] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [loadingKind, setLoadingKind] = useState<"chat" | "mcqs" | "image">(
-    "chat"
-  );
+  const [loadingKind, setLoadingKind] = useState<
+    "chat" | "mcqs" | "image" | "video"
+  >("chat");
   const [streaming, setStreaming] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [listening, setListening] = useState(false);
@@ -603,9 +787,31 @@ export default function Home() {
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const plusMenuRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const submitFnRef = useRef<(overrideText?: string) => void>(() => {});
+
+  useEffect(() => {
+    if (!plusMenuOpen) return;
+    function handleOutsideClick(e: MouseEvent) {
+      if (
+        plusMenuRef.current &&
+        !plusMenuRef.current.contains(e.target as Node)
+      ) {
+        setPlusMenuOpen(false);
+      }
+    }
+    function handleEscape(e: KeyboardEvent) {
+      if (e.key === "Escape") setPlusMenuOpen(false);
+    }
+    document.addEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [plusMenuOpen]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -742,6 +948,8 @@ export default function Home() {
     setInput("");
     setAttachedImage(null);
     setAttachedDoc(null);
+    setComposerMode("auto");
+    setPlusMenuOpen(false);
     setSidebarOpen(false);
   }
 
@@ -763,6 +971,8 @@ export default function Home() {
     setMessages(data.messages || []);
     setAttachedImage(null);
     setAttachedDoc(null);
+    setComposerMode("auto");
+    setPlusMenuOpen(false);
     setSidebarOpen(false);
   }
 
@@ -922,6 +1132,99 @@ export default function Home() {
         {
           role: "assistant",
           content: "Sorry, could not create MCQs test: " + msg,
+        },
+      ]);
+    } finally {
+      abortRef.current = null;
+      setLoading(false);
+    }
+  }
+
+  // Generate an AI video + Google Flow/Veo Director Pack via /api/video.
+  async function generateVideo(
+    text?: string,
+    imageOverride?: string | null,
+    ratioOverride?: "16:9" | "9:16" | "1:1"
+  ) {
+    const prompt = (text ?? input).trim();
+    const imgToSend = imageOverride !== undefined ? imageOverride : attachedImage;
+    const ratio = ratioOverride ?? videoRatio;
+    if ((!prompt && !imgToSend) || loading || !user) return;
+
+    setInput("");
+    setAttachedImage(null);
+    setAttachedDoc(null);
+    setComposerMode("auto");
+    setPlusMenuOpen(false);
+    setMessages((previous) => [
+      ...previous,
+      {
+        role: "user",
+        content: `[Video] ${prompt || "Animate attached image"}`,
+        ...(imgToSend ? { image: imgToSend } : {}),
+      },
+    ]);
+    setLoadingKind("video");
+    setLoading(true);
+    setStreaming(false);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const { data: sessionData, error: sessionError } =
+        await supabase.auth.getSession();
+
+      if (sessionError || !sessionData.session) {
+        throw new Error("Your session expired. Please sign in again.");
+      }
+
+      const response = await fetch("/api/video", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sessionData.session.access_token}`,
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          prompt,
+          chatId: currentChat,
+          aspectRatio: ratio,
+          imageData: imgToSend,
+        }),
+      });
+
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || "Video generation failed.");
+      }
+
+      const savedId = result.chatId as string;
+      setCurrentChat(savedId);
+      setMessages((previous) => [
+        ...previous,
+        {
+          role: "assistant",
+          content: result.summary || `AI Video ready: ${prompt}`,
+          ...(result.video ? { video: result.video } : {}),
+          videoPack: result.videoPack,
+        },
+      ]);
+      updateSidebarOptimistic(
+        savedId,
+        `🎬 ${(result.videoPack?.title || prompt || "AI Video").slice(0, 65)}`
+      );
+    } catch (error: unknown) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        return;
+      }
+      const msg =
+        error instanceof Error ? error.message : "AI video generation failed.";
+      setMessages((previous) => [
+        ...previous,
+        {
+          role: "assistant",
+          content: "Sorry, could not generate AI video: " + msg,
         },
       ]);
     } finally {
@@ -1192,6 +1495,8 @@ export default function Home() {
       if (prev.role === "user") {
         if (prev.content.startsWith("[MCQs] ")) {
           void generateMcqs(prev.content.replace(/^\[MCQs\]\s*/, ""), prev.image ?? null, null);
+        } else if (prev.content.startsWith("[Video] ")) {
+          void generateVideo(prev.content.replace(/^\[Video\]\s*/, ""), prev.image ?? null);
         } else if (prev.content.startsWith("[Image] ")) {
           void generateImage(prev.content.replace(/^\[Image\]\s*/, ""));
         } else {
@@ -1206,12 +1511,25 @@ export default function Home() {
     const prompt = (overrideText ?? input).trim();
     if ((!prompt && !attachedImage && !attachedDoc) || loading || !user) return;
 
-    if (isMcqIntent(prompt)) {
+    setPlusMenuOpen(false);
+
+    if (composerMode === "mcqs" || isMcqIntent(prompt)) {
+      setComposerMode("auto");
       void generateMcqs(prompt, attachedImage, attachedDoc);
       return;
     }
 
-    if (!attachedImage && !attachedDoc && isImageIntent(prompt)) {
+    if (composerMode === "video" || (!attachedDoc && isVideoIntent(prompt))) {
+      setComposerMode("auto");
+      void generateVideo(prompt, attachedImage, videoRatio);
+      return;
+    }
+
+    if (
+      composerMode === "image" ||
+      (!attachedImage && !attachedDoc && isImageIntent(prompt))
+    ) {
+      setComposerMode("auto");
       void generateImage(prompt);
       return;
     }
@@ -1356,8 +1674,40 @@ export default function Home() {
         }
       }}
     >
-      {(attachedImage || attachedDoc) && (
+      {(attachedImage || attachedDoc || composerMode !== "auto") && (
         <div className="attached-chips">
+          {composerMode !== "auto" && (
+            <div className="attached-preview mode-chip">
+              <span>
+                {composerMode === "video"
+                  ? "🎬 AI Video"
+                  : composerMode === "image"
+                    ? "🎨 Create Image"
+                    : "☑ Live MCQs"}
+              </span>
+              {composerMode === "video" && (
+                <div className="mini-ratio-switch">
+                  {(["9:16", "16:9", "1:1"] as const).map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      className={`mini-ratio-btn ${videoRatio === r ? "active" : ""}`}
+                      onClick={() => setVideoRatio(r)}
+                    >
+                      {r}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setComposerMode("auto")}
+                aria-label="Clear selected mode"
+              >
+                ×
+              </button>
+            </div>
+          )}
           {attachedImage && (
             <div className="attached-preview">
               <img src={attachedImage} alt="Attached preview" />
@@ -1401,7 +1751,15 @@ export default function Home() {
             }
           }
         }}
-        placeholder="Ask anything"
+        placeholder={
+          composerMode === "video"
+            ? "Describe your AI video (e.g. Sheru Bhai on bike, Gojo anime fight)..."
+            : composerMode === "image"
+              ? "Describe the image you want to create..."
+              : composerMode === "mcqs"
+                ? "Enter topic or attach notes for Live MCQs test..."
+                : "Ask anything"
+        }
         rows={1}
         maxLength={12000}
         onKeyDown={(e) => {
@@ -1417,16 +1775,75 @@ export default function Home() {
       />
 
       <div className="chatgpt-composer-bar">
-        <button
-          type="button"
-          className="chatgpt-icon-btn"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={loading}
-          title="Attach image or file (.txt, .md, code)"
-          aria-label="Attach image or file"
-        >
-          ＋
-        </button>
+        <div className="plus-menu-anchor" ref={plusMenuRef}>
+          <button
+            type="button"
+            className={`chatgpt-icon-btn ${plusMenuOpen ? "open" : ""}`}
+            onClick={() => setPlusMenuOpen((v) => !v)}
+            disabled={loading}
+            title="Tools & attachments"
+            aria-label="Tools & attachments"
+            aria-expanded={plusMenuOpen}
+          >
+            ＋
+          </button>
+
+          {plusMenuOpen && (
+            <div className="plus-popover" role="menu">
+              <button
+                type="button"
+                className="plus-popover-item"
+                role="menuitem"
+                onClick={() => {
+                  setPlusMenuOpen(false);
+                  fileInputRef.current?.click();
+                }}
+              >
+                <span className="plus-item-icon">📎</span>
+                <span>Add photos &amp; files</span>
+              </button>
+              <button
+                type="button"
+                className={`plus-popover-item ${composerMode === "video" ? "active" : ""}`}
+                role="menuitem"
+                onClick={() => {
+                  setComposerMode("video");
+                  setPlusMenuOpen(false);
+                  textareaRef.current?.focus();
+                }}
+              >
+                <span className="plus-item-icon">🎬</span>
+                <span>Create AI video</span>
+              </button>
+              <button
+                type="button"
+                className={`plus-popover-item ${composerMode === "image" ? "active" : ""}`}
+                role="menuitem"
+                onClick={() => {
+                  setComposerMode("image");
+                  setPlusMenuOpen(false);
+                  textareaRef.current?.focus();
+                }}
+              >
+                <span className="plus-item-icon">🎨</span>
+                <span>Create image</span>
+              </button>
+              <button
+                type="button"
+                className={`plus-popover-item ${composerMode === "mcqs" ? "active" : ""}`}
+                role="menuitem"
+                onClick={() => {
+                  setComposerMode("mcqs");
+                  setPlusMenuOpen(false);
+                  textareaRef.current?.focus();
+                }}
+              >
+                <span className="plus-item-icon">☑</span>
+                <span>Live MCQs test</span>
+              </button>
+            </div>
+          )}
+        </div>
 
         <div className="chatgpt-right-btns">
           <button
@@ -1658,9 +2075,26 @@ export default function Home() {
                         index={index}
                         disabled={loading}
                         onZoom={(url) => setLightboxUrl(url)}
+                        onAnimate={() =>
+                          void generateVideo(
+                            `Animate smoothly: ${message.content.replace(/^Generated image for:\s*/i, "")}`,
+                            message.image || null,
+                            "16:9"
+                          )
+                        }
                         onRegenerate={() => regenerateFromMessage(index)}
                       />
                     )}
+                    {message.role === "assistant" &&
+                      (message.video || message.videoPack) && (
+                        <GeneratedVideoCard
+                          video={message.video}
+                          pack={message.videoPack}
+                          index={index}
+                          disabled={loading}
+                          onRegenerate={() => regenerateFromMessage(index)}
+                        />
+                      )}
                     {message.role === "assistant" &&
                       !(streaming && index === messages.length - 1) && (
                         <div className="msg-actions">
@@ -1701,9 +2135,11 @@ export default function Home() {
                   <span className="thinking-dot" />
                   {loadingKind === "mcqs"
                     ? "Building your live MCQs test..."
-                    : loadingKind === "image"
-                      ? "Creating image..."
-                      : "Thinking..."}
+                    : loadingKind === "video"
+                      ? "Creating AI video & Google Flow scenes..."
+                      : loadingKind === "image"
+                        ? "Creating image..."
+                        : "Thinking..."}
                 </div>
               )}
 
