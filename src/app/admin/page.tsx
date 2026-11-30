@@ -22,6 +22,9 @@ type AdminUser = {
   promptCount: number;
   recentRequests: number;
   lastRequestAt: string | null;
+  videoPro: boolean;
+  videoProAdmin?: boolean;
+  videoProExpiresAt: string | null;
 };
 
 type AdminConversation = {
@@ -42,6 +45,7 @@ type AdminStats = {
   totalConversations: number;
   totalUserPrompts: number;
   totalMessages: number;
+  videoProUsers?: number;
 };
 
 function formatDate(value: string | null) {
@@ -68,6 +72,7 @@ export default function AdminPage() {
   const [search, setSearch] = useState("");
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [expandedChatId, setExpandedChatId] = useState<string | null>(null);
+  const [togglingUserId, setTogglingUserId] = useState<string | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -178,6 +183,62 @@ export default function AdminPage() {
     });
   }, [conversations, selectedUserId, query]);
 
+  async function toggleVideoPro(target: AdminUser) {
+    setTogglingUserId(target.id);
+    setError("");
+    try {
+      const { data: sessionData, error: sessionError } =
+        await supabase.auth.getSession();
+      if (sessionError || !sessionData.session) {
+        throw new Error("Please sign in first.");
+      }
+
+      const nextPro = !target.videoPro;
+      const response = await fetch("/api/admin", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sessionData.session.access_token}`,
+        },
+        body: JSON.stringify({
+          userId: target.id,
+          enablePro: nextPro,
+          days: 30,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || "Could not update user plan.");
+      }
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === target.id
+            ? {
+                ...u,
+                videoPro: nextPro,
+                videoProExpiresAt: result.expiresAt || null,
+              }
+            : u
+        )
+      );
+      setStats((prev) =>
+        prev
+          ? {
+              ...prev,
+              videoProUsers: Math.max(
+                0,
+                (prev.videoProUsers ?? 0) + (nextPro ? 1 : -1)
+              ),
+            }
+          : prev
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Could not update plan.");
+    } finally {
+      setTogglingUserId(null);
+    }
+  }
+
   if (!authChecked) {
     return (
       <main className="admin-page">
@@ -240,8 +301,8 @@ export default function AdminPage() {
             <strong>{stats.totalUsers}</strong>
           </div>
           <div className="admin-stat-card">
-            <span>CONFIRMED USERS</span>
-            <strong>{stats.confirmedUsers}</strong>
+            <span>VIDEO PRO ($10/MO)</span>
+            <strong>{stats.videoProUsers ?? 0}</strong>
           </div>
           <div className="admin-stat-card">
             <span>CONVERSATIONS</span>
@@ -303,10 +364,10 @@ export default function AdminPage() {
               <tr>
                 <th>Email</th>
                 <th>Status</th>
+                <th>Video Plan ($10/mo)</th>
                 <th>Conversations</th>
                 <th>Prompts</th>
                 <th>Joined</th>
-                <th>Last Sign In</th>
                 <th>Action</th>
               </tr>
             </thead>
@@ -323,11 +384,33 @@ export default function AdminPage() {
                       {u.confirmed ? "Confirmed" : "Pending"}
                     </span>
                   </td>
+                  <td>
+                    <span className={`admin-badge ${u.videoPro ? "ok" : "pending"}`}>
+                      {u.videoProAdmin
+                        ? "Admin (Free Pro)"
+                        : u.videoPro
+                          ? "Video Pro ($10/mo)"
+                          : "Free"}
+                    </span>
+                  </td>
                   <td>{u.conversationCount}</td>
                   <td>{u.promptCount}</td>
                   <td>{formatDate(u.createdAt)}</td>
-                  <td>{formatDate(u.lastSignInAt)}</td>
-                  <td>
+                  <td style={{ display: "flex", gap: 6 }}>
+                    {!u.videoProAdmin && (
+                      <button
+                        type="button"
+                        className={`admin-mini-btn ${u.videoPro ? "active" : ""}`}
+                        disabled={togglingUserId === u.id}
+                        onClick={() => void toggleVideoPro(u)}
+                      >
+                        {togglingUserId === u.id
+                          ? "Updating..."
+                          : u.videoPro
+                            ? "Revoke Pro"
+                            : "Activate $10/mo"}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="admin-mini-btn"

@@ -30,9 +30,16 @@ type VideoScene = {
   prompt: string;
 };
 
+type VideoClip = {
+  url: string;
+  duration: number;
+  label: string;
+};
+
 type VideoDirectorPack = {
   title: string;
   aspectRatio: "16:9" | "9:16" | "1:1";
+  totalDuration?: number;
   hook: string;
   motionPrompt: string;
   scenes: VideoScene[];
@@ -46,6 +53,7 @@ type Message = {
   image?: string;
   mcqs?: McqQuiz;
   video?: string;
+  clips?: VideoClip[];
   videoPack?: VideoDirectorPack;
 };
 
@@ -632,32 +640,83 @@ function GeneratedImageCard({
 
 function GeneratedVideoCard({
   video,
+  clips,
   pack,
   index,
   onRegenerate,
   disabled,
 }: {
   video?: string;
+  clips?: VideoClip[];
   pack?: VideoDirectorPack;
   index: number;
   onRegenerate?: () => void;
   disabled?: boolean;
 }) {
-  const [showPack, setShowPack] = useState(!video);
+  const effectiveClips: VideoClip[] = useMemo(() => {
+    if (Array.isArray(clips) && clips.length > 0) return clips;
+    if (video) {
+      return [
+        {
+          url: video,
+          duration: pack?.totalDuration || 5,
+          label: `${pack?.totalDuration || 5}s Video`,
+        },
+      ];
+    }
+    return [];
+  }, [clips, video, pack?.totalDuration]);
+
+  const [activeClipIndex, setActiveClipIndex] = useState(0);
+  const [showPack, setShowPack] = useState(effectiveClips.length === 0);
   const [copiedScene, setCopiedScene] = useState<string | null>(null);
+
+  const safeIdx =
+    effectiveClips.length > 0
+      ? Math.min(activeClipIndex, effectiveClips.length - 1)
+      : 0;
+  const activeClip = effectiveClips[safeIdx];
+  const totalSec = effectiveClips.reduce((acc, c) => acc + c.duration, 0);
 
   return (
     <div className="generated-video-wrap">
-      {video ? (
-        <video
-          src={video}
-          controls
-          autoPlay
-          loop
-          muted
-          playsInline
-          className="generated-video"
-        />
+      {activeClip ? (
+        <div className="multi-video-player">
+          <video
+            key={`${safeIdx}-${activeClip.url.slice(-24)}`}
+            src={activeClip.url}
+            controls
+            autoPlay
+            loop={effectiveClips.length === 1}
+            muted
+            playsInline
+            onEnded={() => {
+              if (effectiveClips.length > 1) {
+                setActiveClipIndex((prev) => (prev + 1) % effectiveClips.length);
+              }
+            }}
+            className="generated-video"
+          />
+          {effectiveClips.length > 1 && (
+            <div className="clip-timeline-bar">
+              <span className="clip-timeline-total">
+                Part {safeIdx + 1}/{effectiveClips.length} · {totalSec}s total
+              </span>
+              <div className="clip-pills">
+                {effectiveClips.map((c, cIdx) => (
+                  <button
+                    key={cIdx}
+                    type="button"
+                    className={`clip-pill ${cIdx === safeIdx ? "active" : ""}`}
+                    onClick={() => setActiveClipIndex(cIdx)}
+                  >
+                    Scene {cIdx + 1} ({c.duration}s)
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
       ) : (
         <div className="image-fallback-note">
           Free GPU video queue is busy right now. Copy the Google Flow / Veo scenes below or tap Regenerate Video.
@@ -665,15 +724,15 @@ function GeneratedVideoCard({
       )}
 
       <div className="image-card-actions">
-        {video && (
+        {activeClip && (
           <a
-            href={video}
-            download={`astrion-video-${index + 1}.mp4`}
+            href={activeClip.url}
+            download={`astrion-video-${index + 1}${effectiveClips.length > 1 ? `-part${safeIdx + 1}` : ""}.mp4`}
             target="_blank"
             rel="noopener noreferrer"
             className="download-image-btn"
           >
-            ↓ Download MP4
+            ↓ Download {effectiveClips.length > 1 ? `Scene ${safeIdx + 1} MP4` : "MP4"}
           </a>
         )}
         {onRegenerate && (
@@ -770,7 +829,17 @@ export default function Home() {
     "auto" | "video" | "image" | "mcqs"
   >("auto");
   const [videoRatio, setVideoRatio] = useState<"16:9" | "9:16" | "1:1">("9:16");
+  const [videoDuration, setVideoDuration] = useState<number>(5);
+  const [videoProgressText, setVideoProgressText] = useState("");
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [videoPro, setVideoPro] = useState(false);
+  const [stripeConfigured, setStripeConfigured] = useState(false);
+  const [paymentUrl, setPaymentUrl] = useState("");
+  const [supportEmail, setSupportEmail] = useState("");
+  const [upgradeModalOpen, setUpgradeModalOpen] = useState(false);
+  const [checkoutLoading, setCheckoutLoading] = useState(false);
+  const [checkoutError, setCheckoutError] = useState("");
+  const [emailCopied, setEmailCopied] = useState(false);
   const [chatSearch, setChatSearch] = useState("");
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [copiedMsgIndex, setCopiedMsgIndex] = useState<number | null>(null);
@@ -879,6 +948,56 @@ export default function Home() {
         setChats(data || []);
       });
 
+    return () => {
+      active = false;
+    };
+  }, [user, supabase]);
+
+  // Load Video Pro ($10/month) subscription status and verify Stripe redirect if present.
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+
+    async function syncBilling() {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData.session?.access_token;
+      if (!accessToken || !active) return;
+
+      const params = new URLSearchParams(window.location.search);
+      const checkoutSession = params.get("checkout_session");
+      if (checkoutSession) {
+        await fetch("/api/billing", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({
+            action: "verify",
+            sessionId: checkoutSession,
+          }),
+        }).catch(() => null);
+        window.history.replaceState({}, "", window.location.pathname);
+      }
+
+      const res = await fetch("/api/billing", {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!res.ok || !active) return;
+      const info = (await res.json()) as {
+        isVideoPro?: boolean;
+        stripeConfigured?: boolean;
+        paymentUrl?: string;
+        supportEmail?: string;
+      };
+      if (!active) return;
+      setVideoPro(Boolean(info.isVideoPro));
+      setStripeConfigured(Boolean(info.stripeConfigured));
+      setPaymentUrl(info.paymentUrl || "");
+      setSupportEmail(info.supportEmail || "");
+    }
+
+    void syncBilling();
     return () => {
       active = false;
     };
@@ -1140,16 +1259,58 @@ export default function Home() {
     }
   }
 
-  // Generate an AI video + Google Flow/Veo Director Pack via /api/video.
+  // Start Stripe $10/month Video Pro checkout.
+  async function startVideoCheckout() {
+    setCheckoutLoading(true);
+    setCheckoutError("");
+    try {
+      const { data: sessionData, error: sessionError } =
+        await supabase.auth.getSession();
+      if (sessionError || !sessionData.session) {
+        throw new Error("Please sign in again.");
+      }
+
+      const res = await fetch("/api/billing", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sessionData.session.access_token}`,
+        },
+        body: JSON.stringify({ action: "checkout" }),
+      });
+      const data = (await res.json()) as { url?: string; error?: string };
+      if (!res.ok || !data.url) {
+        throw new Error(data.error || "Could not start checkout.");
+      }
+      window.location.href = data.url;
+    } catch (err: unknown) {
+      setCheckoutError(
+        err instanceof Error ? err.message : "Could not start checkout."
+      );
+    } finally {
+      setCheckoutLoading(false);
+    }
+  }
+
+  // Generate an AI video (1s-20s) + Google Flow/Veo Director Pack via /api/video.
   async function generateVideo(
     text?: string,
     imageOverride?: string | null,
-    ratioOverride?: "16:9" | "9:16" | "1:1"
+    ratioOverride?: "16:9" | "9:16" | "1:1",
+    durationOverride?: number
   ) {
     const prompt = (text ?? input).trim();
     const imgToSend = imageOverride !== undefined ? imageOverride : attachedImage;
     const ratio = ratioOverride ?? videoRatio;
+    const chosenDur = Math.min(20, Math.max(1, durationOverride ?? videoDuration));
     if ((!prompt && !imgToSend) || loading || !user) return;
+
+    if (!videoPro) {
+      setPlusMenuOpen(false);
+      setCheckoutError("");
+      setUpgradeModalOpen(true);
+      return;
+    }
 
     setInput("");
     setAttachedImage(null);
@@ -1160,11 +1321,16 @@ export default function Home() {
       ...previous,
       {
         role: "user",
-        content: `[Video] ${prompt || "Animate attached image"}`,
+        content: `[Video · ${chosenDur}s] ${prompt || "Animate attached image"}`,
         ...(imgToSend ? { image: imgToSend } : {}),
       },
     ]);
     setLoadingKind("video");
+    setVideoProgressText(
+      chosenDur > 5
+        ? `Rendering Scene 1 (${Math.min(5, chosenDur)}s of ${chosenDur}s)...`
+        : `Rendering ${chosenDur}s AI video...`
+    );
     setLoading(true);
     setStreaming(false);
 
@@ -1179,27 +1345,43 @@ export default function Home() {
         throw new Error("Your session expired. Please sign in again.");
       }
 
+      const accessToken = sessionData.session.access_token;
+
       const response = await fetch("/api/video", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${sessionData.session.access_token}`,
+          Authorization: `Bearer ${accessToken}`,
         },
         signal: controller.signal,
         body: JSON.stringify({
           prompt,
           chatId: currentChat,
           aspectRatio: ratio,
+          duration: chosenDur,
           imageData: imgToSend,
         }),
       });
 
       const result = await response.json();
+      if (response.status === 402 || result.code === "VIDEO_PRO_REQUIRED") {
+        setVideoPro(false);
+        setUpgradeModalOpen(true);
+        setMessages((previous) => previous.slice(0, -1));
+        return;
+      }
       if (!response.ok) {
         throw new Error(result.error || "Video generation failed.");
       }
 
       const savedId = result.chatId as string;
+      const totalDur = Number(result.totalDuration) || chosenDur;
+      const sceneCount = Number(result.sceneCount) || 1;
+      const pack = result.videoPack as VideoDirectorPack | undefined;
+      const currentClips: VideoClip[] = Array.isArray(result.clips)
+        ? result.clips
+        : [];
+
       setCurrentChat(savedId);
       setMessages((previous) => [
         ...previous,
@@ -1207,13 +1389,68 @@ export default function Home() {
           role: "assistant",
           content: result.summary || `AI Video ready: ${prompt}`,
           ...(result.video ? { video: result.video } : {}),
-          videoPack: result.videoPack,
+          clips: currentClips,
+          videoPack: pack,
         },
       ]);
       updateSidebarOptimistic(
         savedId,
-        `🎬 ${(result.videoPack?.title || prompt || "AI Video").slice(0, 65)}`
+        `🎬 ${(pack?.title || prompt || "AI Video").slice(0, 65)}`
       );
+
+      // Render remaining sequential 5s scenes for 6s–20s videos cleanly without timeouts.
+      if (result.video && sceneCount > 1) {
+        let renderedSec = currentClips.reduce((acc, c) => acc + c.duration, 0);
+        for (let sIdx = 1; sIdx < sceneCount; sIdx++) {
+          if (controller.signal.aborted) break;
+          const remaining = Math.max(1, totalDur - renderedSec);
+          const nextClipDur = Math.min(5, remaining);
+          setVideoProgressText(
+            `Scene ${sIdx}/${sceneCount} playing · Rendering Scene ${sIdx + 1}/${sceneCount} (${renderedSec + nextClipDur}s / ${totalDur}s)...`
+          );
+
+          const sceneDef = pack?.scenes?.[sIdx];
+          const extRes = await fetch("/api/video", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${accessToken}`,
+            },
+            signal: controller.signal,
+            body: JSON.stringify({
+              extendScene: true,
+              chatId: savedId,
+              sceneIndex: sIdx,
+              clipDuration: nextClipDur,
+              aspectRatio: ratio,
+              duration: totalDur,
+              clipPrompt: sceneDef?.prompt || pack?.motionPrompt || prompt,
+              sceneLabel: sceneDef?.label || `Scene ${sIdx + 1}`,
+            }),
+          });
+
+          if (!extRes.ok) break;
+          const extData = (await extRes.json()) as {
+            clips?: VideoClip[];
+            clip?: VideoClip;
+          };
+          if (Array.isArray(extData.clips) && extData.clips.length > 0) {
+            const updatedClips = extData.clips;
+            renderedSec = updatedClips.reduce((acc, c) => acc + c.duration, 0);
+            setMessages((previous) => {
+              const updated = [...previous];
+              const last = updated[updated.length - 1];
+              if (last && last.role === "assistant") {
+                updated[updated.length - 1] = {
+                  ...last,
+                  clips: updatedClips,
+                };
+              }
+              return updated;
+            });
+          }
+        }
+      }
     } catch (error: unknown) {
       if (error instanceof DOMException && error.name === "AbortError") {
         return;
@@ -1229,6 +1466,7 @@ export default function Home() {
       ]);
     } finally {
       abortRef.current = null;
+      setVideoProgressText("");
       setLoading(false);
     }
   }
@@ -1495,8 +1733,15 @@ export default function Home() {
       if (prev.role === "user") {
         if (prev.content.startsWith("[MCQs] ")) {
           void generateMcqs(prev.content.replace(/^\[MCQs\]\s*/, ""), prev.image ?? null, null);
-        } else if (prev.content.startsWith("[Video] ")) {
-          void generateVideo(prev.content.replace(/^\[Video\]\s*/, ""), prev.image ?? null);
+        } else if (/^\[Video(?:\s·\s(\d+)s)?\]\s*/i.test(prev.content)) {
+          const durMatch = prev.content.match(/^\[Video(?:\s·\s(\d+)s)?\]\s*/i);
+          const prevDur = durMatch?.[1] ? Number(durMatch[1]) : videoDuration;
+          void generateVideo(
+            prev.content.replace(/^\[Video(?:\s·\s\d+s)?\]\s*/i, ""),
+            prev.image ?? null,
+            videoRatio,
+            prevDur
+          );
         } else if (prev.content.startsWith("[Image] ")) {
           void generateImage(prev.content.replace(/^\[Image\]\s*/, ""));
         } else {
@@ -1521,7 +1766,7 @@ export default function Home() {
 
     if (composerMode === "video" || (!attachedDoc && isVideoIntent(prompt))) {
       setComposerMode("auto");
-      void generateVideo(prompt, attachedImage, videoRatio);
+      void generateVideo(prompt, attachedImage, videoRatio, videoDuration);
       return;
     }
 
@@ -1697,6 +1942,19 @@ export default function Home() {
                       {r}
                     </button>
                   ))}
+                  <select
+                    className="mini-duration-select"
+                    value={videoDuration}
+                    onChange={(e) => setVideoDuration(Number(e.target.value))}
+                    aria-label="Video duration in seconds"
+                    title="Choose video length (1 to 20 seconds)"
+                  >
+                    {Array.from({ length: 20 }, (_, i) => i + 1).map((sec) => (
+                      <option key={sec} value={sec}>
+                        {sec}s
+                      </option>
+                    ))}
+                  </select>
                 </div>
               )}
               <button
@@ -1807,13 +2065,21 @@ export default function Home() {
                 className={`plus-popover-item ${composerMode === "video" ? "active" : ""}`}
                 role="menuitem"
                 onClick={() => {
-                  setComposerMode("video");
                   setPlusMenuOpen(false);
+                  if (!videoPro) {
+                    setCheckoutError("");
+                    setUpgradeModalOpen(true);
+                    return;
+                  }
+                  setComposerMode("video");
                   textareaRef.current?.focus();
                 }}
               >
                 <span className="plus-item-icon">🎬</span>
                 <span>Create AI video</span>
+                <span className={`plus-price-pill ${videoPro ? "pro" : ""}`}>
+                  {videoPro ? "PRO ✓" : "$10/mo"}
+                </span>
               </button>
               <button
                 type="button"
@@ -1890,6 +2156,93 @@ export default function Home() {
           onClick={() => setSidebarOpen(false)}
           aria-label="Close sidebar"
         />
+      )}
+
+      {upgradeModalOpen && (
+        <div
+          className="lightbox-overlay"
+          onClick={() => setUpgradeModalOpen(false)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="pro-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="pro-modal-header">
+              <span className="mcq-tag">ASTRION VIDEO PRO</span>
+              <button
+                type="button"
+                className="pro-modal-close"
+                onClick={() => setUpgradeModalOpen(false)}
+                aria-label="Close upgrade modal"
+              >
+                ×
+              </button>
+            </div>
+
+            <h2>AI Video Making Studio</h2>
+            <div className="pro-price-row">
+              <strong>$10</strong>
+              <span>/ month</span>
+            </div>
+
+            <ul className="pro-feature-list">
+              <li>✓ Real AI MP4 Video Generation (1s to 20s duration)</li>
+              <li>✓ Ratios: 9:16 Reels/Shorts, 16:9 YouTube, 1:1 Square</li>
+              <li>✓ Image-to-Video (🎬 Animate any Gojo art or photo)</li>
+              <li>✓ Google Flow &amp; Veo Multi-Scene Director Packs</li>
+            </ul>
+
+            {checkoutError && (
+              <p className="pro-modal-error">{checkoutError}</p>
+            )}
+
+            <div className="pro-modal-actions">
+              {stripeConfigured ? (
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={checkoutLoading}
+                  onClick={() => void startVideoCheckout()}
+                >
+                  {checkoutLoading
+                    ? "Opening Checkout..."
+                    : "Upgrade to Video Pro — $10/month"}
+                </button>
+              ) : paymentUrl ? (
+                <a
+                  href={paymentUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="primary-button pro-link-btn"
+                >
+                  Pay $10/month &amp; Upgrade ↗
+                </a>
+              ) : null}
+
+              <div className="pro-activation-box">
+                <p>
+                  <strong>Account:</strong> {user.email}
+                </p>
+                <p className="pro-activation-hint">
+                  Send your <strong>$10/month</strong> payment &amp; account email
+                  {supportEmail ? ` to ${supportEmail}` : " to Admin"} for instant activation.
+                </p>
+                <button
+                  type="button"
+                  className="admin-mini-btn"
+                  onClick={() => {
+                    if (user.email) {
+                      void navigator.clipboard?.writeText(user.email);
+                      setEmailCopied(true);
+                      setTimeout(() => setEmailCopied(false), 1600);
+                    }
+                  }}
+                >
+                  {emailCopied ? "✓ Email Copied" : "Copy My Account Email"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {lightboxUrl && (
@@ -1971,7 +2324,21 @@ export default function Home() {
           <div className="account-avatar">
             {user.email?.[0]?.toUpperCase() || "A"}
           </div>
-          <div className="account-email">{user.email}</div>
+          <div className="account-email">
+            <div>{user.email}</div>
+            <button
+              type="button"
+              className={`plan-status-btn ${videoPro ? "pro" : ""}`}
+              onClick={() => {
+                if (!videoPro) {
+                  setCheckoutError("");
+                  setUpgradeModalOpen(true);
+                }
+              }}
+            >
+              {videoPro ? "✦ Video Pro ($10/mo)" : "Upgrade Video · $10/mo"}
+            </button>
+          </div>
           <button onClick={logout} className="logout-button">
             Log out ↗
           </button>
@@ -2086,9 +2453,12 @@ export default function Home() {
                       />
                     )}
                     {message.role === "assistant" &&
-                      (message.video || message.videoPack) && (
+                      (message.video ||
+                        (message.clips && message.clips.length > 0) ||
+                        message.videoPack) && (
                         <GeneratedVideoCard
                           video={message.video}
+                          clips={message.clips}
                           pack={message.videoPack}
                           index={index}
                           disabled={loading}
@@ -2136,7 +2506,7 @@ export default function Home() {
                   {loadingKind === "mcqs"
                     ? "Building your live MCQs test..."
                     : loadingKind === "video"
-                      ? "Creating AI video & Google Flow scenes..."
+                      ? videoProgressText || "Creating AI video & Google Flow scenes..."
                       : loadingKind === "image"
                         ? "Creating image..."
                         : "Thinking..."}
