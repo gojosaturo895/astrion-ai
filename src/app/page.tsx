@@ -50,15 +50,68 @@ const EXPLICIT_IMAGE_WORDS =
 const VISUAL_ACTION_START =
   /^(please\s+)?(make|draw|paint|sketch|generate|create|design|show|render|banao|bana\s+do|dikhao)\b/i;
 
+const MCQ_DEFINITIONAL =
+  /^(what\s+is|what\s+are|explain|define)\s+(an?\s+)?(mcqs?|quiz|multiple\s+choice)\b|\b(mcqs?|quiz)\s+(kya\s+hota|kya\s+hai|meaning)\b/i;
+
+const NON_QUIZ_TESTS =
+  /\b(speed\s+test|internet\s+test|blood\s+test|covid\s+test|pregnancy\s+test|typing\s+test|mic\s+test|sound\s+test|unit\s+test|test\s+(this|my)\s+(code|app|website|api|function|script))\b/i;
+
+type SpeechRecognitionEventLike = {
+  results: ArrayLike<{
+    isFinal?: boolean;
+    0?: { transcript?: string };
+  }>;
+};
+
+type SpeechRecognitionLike = {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  continuous: boolean;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+};
+
+type WindowWithSpeech = Window & {
+  SpeechRecognition?: new () => SpeechRecognitionLike;
+  webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+};
+
 function isMcqIntent(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
-  if (/^(what is|explain|define)\s+(an?\s+)?mcqs?\b/i.test(trimmed)) {
+  if (MCQ_DEFINITIONAL.test(trimmed) || NON_QUIZ_TESTS.test(trimmed)) {
     return false;
   }
-  return /\b(mcqs?|quiz|multiple\s+choice|mock\s+test|practice\s+test)\b/i.test(
-    trimmed
-  );
+  if (
+    /\b(mcqs?|mcqz|mcq's|quiz|quizzes|multiple\s+choice|mock\s+test|practice\s+test|live\s+test|online\s+test|objective\s+(questions?|test))\b/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(test\s+(me|on|about|for|from|of)|make\s+(a\s+|an\s+|me\s+a\s+|live\s+)?test|create\s+(a\s+)?test|give\s+(me\s+)?(a\s+)?test|start\s+(a\s+)?test)\b/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(test|sawal|questions?)\s*(banao|bnao|banado|bana\s+do|lo|do|le\s+lo|de\s+do|taiyar\s+karo)\b/i.test(
+      trimmed
+    ) ||
+    /\b(ka|ki|ke)\s+(live\s+|online\s+)?(test|quiz|mcq|mcqs)\b/i.test(
+      trimmed
+    ) ||
+    /^\d{1,2}\s*(sawal|questions?)\b/i.test(trimmed)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function isImageIntent(text: string): boolean {
@@ -174,26 +227,61 @@ function FormattedMessage({ content }: { content: string }) {
   );
 }
 
-function McqQuizCard({ quiz }: { quiz: McqQuiz }) {
+function formatDuration(seconds: number) {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function McqQuizCard({
+  quiz,
+  onMore,
+  disabled,
+}: {
+  quiz: McqQuiz;
+  onMore?: () => void;
+  disabled?: boolean;
+}) {
   const [answers, setAnswers] = useState<Record<number, number>>({});
+  const [elapsed, setElapsed] = useState(0);
   const total = quiz.questions.length;
   const answeredCount = Object.keys(answers).length;
+  const isComplete = total > 0 && answeredCount === total;
   const correctCount = quiz.questions.reduce(
     (acc, q, idx) => (answers[idx] === q.correctIndex ? acc + 1 : acc),
     0
   );
   const labels = ["A", "B", "C", "D"];
+  const progressPct = total > 0 ? Math.round((answeredCount / total) * 100) : 0;
+
+  useEffect(() => {
+    if (answeredCount === 0 || isComplete) return;
+    const timer = setInterval(() => {
+      setElapsed((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [answeredCount, isComplete]);
 
   return (
     <div className="mcq-card">
       <div className="mcq-header">
         <div>
-          <span className="mcq-tag">LIVE MCQS TEST</span>
+          <span className="mcq-tag">LIVE MCQS TEST · {answeredCount}/{total} ANSWERED</span>
           <h3>{quiz.title}</h3>
         </div>
-        <div className="mcq-score">
-          Score: <strong>{correctCount}</strong> / {total}
+        <div className="mcq-header-badges">
+          <div className="mcq-timer">⏱ {formatDuration(elapsed)}</div>
+          <div className="mcq-score">
+            Score: <strong>{correctCount}</strong> / {total}
+          </div>
         </div>
+      </div>
+
+      <div className="mcq-progress-track" aria-hidden="true">
+        <div
+          className="mcq-progress-fill"
+          style={{ width: `${progressPct}%` }}
+        />
       </div>
 
       <div className="mcq-questions">
@@ -223,7 +311,13 @@ function McqQuizCard({ quiz }: { quiz: McqQuiz }) {
                       }
                     >
                       <span className="mcq-opt-key">{labels[oIdx] || oIdx + 1}</span>
-                      <span>{opt}</span>
+                      <span className="mcq-opt-text">{opt}</span>
+                      {hasPicked && oIdx === q.correctIndex && (
+                        <span className="mcq-opt-mark">✓</span>
+                      )}
+                      {hasPicked && oIdx === picked && oIdx !== q.correctIndex && (
+                        <span className="mcq-opt-mark">✕</span>
+                      )}
                     </button>
                   );
                 })}
@@ -241,21 +335,43 @@ function McqQuizCard({ quiz }: { quiz: McqQuiz }) {
         })}
       </div>
 
-      {answeredCount === total && total > 0 && (
-        <div className="mcq-footer">
-          <span>
-            Final Result: <strong>{correctCount}/{total}</strong> (
-            {Math.round((correctCount / total) * 100)}%)
-          </span>
-          <button
-            type="button"
-            className="admin-mini-btn"
-            onClick={() => setAnswers({})}
-          >
-            ↻ Retake Test
-          </button>
+      <div className="mcq-footer">
+        <span>
+          {isComplete ? (
+            <>
+              Final Result: <strong>{correctCount}/{total}</strong> (
+              {Math.round((correctCount / total) * 100)}%) in{" "}
+              {formatDuration(elapsed)}
+            </>
+          ) : (
+            `Tap any option A–D for instant answer & live score`
+          )}
+        </span>
+        <div className="mcq-footer-actions">
+          {answeredCount > 0 && (
+            <button
+              type="button"
+              className="admin-mini-btn"
+              onClick={() => {
+                setAnswers({});
+                setElapsed(0);
+              }}
+            >
+              ↻ Retake
+            </button>
+          )}
+          {onMore && (
+            <button
+              type="button"
+              className="admin-mini-btn"
+              disabled={disabled}
+              onClick={onMore}
+            >
+              ＋ 5 More MCQs
+            </button>
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -323,9 +439,12 @@ export default function Home() {
   );
   const [streaming, setStreaming] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [listening, setListening] = useState(false);
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const submitFnRef = useRef<(overrideText?: string) => void>(() => {});
 
   // Load the current authentication session.
   useEffect(() => {
@@ -816,11 +935,11 @@ export default function Home() {
     }
   }
 
-  function handleSubmit() {
-    const prompt = input.trim();
+  function handleSubmit(overrideText?: string) {
+    const prompt = (overrideText ?? input).trim();
     if ((!prompt && !attachedImage) || loading || !user) return;
 
-    if (mode === "mcqs") {
+    if (mode === "mcqs" || (mode !== "image" && isMcqIntent(prompt))) {
       void generateMcqs(prompt, attachedImage);
       return;
     }
@@ -830,18 +949,73 @@ export default function Home() {
       return;
     }
 
-    if (mode === "auto") {
-      if (isMcqIntent(prompt)) {
-        void generateMcqs(prompt, attachedImage);
-        return;
-      }
-      if (!attachedImage && isImageIntent(prompt)) {
-        void generateImage(prompt);
-        return;
-      }
+    if (mode === "auto" && !attachedImage && isImageIntent(prompt)) {
+      void generateImage(prompt);
+      return;
     }
 
     void sendMessage(prompt, attachedImage);
+  }
+
+  useEffect(() => {
+    submitFnRef.current = handleSubmit;
+  });
+
+  function toggleVoiceInput() {
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+
+    const speechWindow = window as WindowWithSpeech;
+    const SpeechRec =
+      speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition;
+
+    if (!SpeechRec) {
+      alert("Voice input is not supported in this browser. Try Chrome or Edge.");
+      return;
+    }
+
+    const recognition = new SpeechRec();
+    recognition.lang = "en-US";
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+    recognition.continuous = false;
+
+    let finalTranscript = "";
+
+    recognition.onresult = (event) => {
+      let interim = "";
+      for (let i = 0; i < event.results.length; i++) {
+        const res = event.results[i];
+        const txt = res[0]?.transcript || "";
+        if (res.isFinal) {
+          finalTranscript += txt + " ";
+        } else {
+          interim += txt;
+        }
+      }
+      const combined = (finalTranscript + interim).trim();
+      setInput(combined);
+      if (finalTranscript.trim()) {
+        recognition.stop();
+        setListening(false);
+        submitFnRef.current(finalTranscript.trim());
+      }
+    };
+
+    recognition.onerror = () => {
+      setListening(false);
+    };
+
+    recognition.onend = () => {
+      setListening(false);
+    };
+
+    recognitionRef.current = recognition;
+    setListening(true);
+    recognition.start();
   }
 
   // Not signed in: show authentication screen.
@@ -1047,7 +1221,20 @@ export default function Home() {
                     />
                   )}
                   <FormattedMessage content={message.content} />
-                  {message.mcqs && <McqQuizCard quiz={message.mcqs} />}
+                  {message.mcqs && (
+                    <McqQuizCard
+                      quiz={message.mcqs}
+                      disabled={loading}
+                      onMore={() =>
+                        void generateMcqs(
+                          `Create 5 more unique non-repeating MCQs on: ${
+                            message.mcqs?.title || "the same topic"
+                          }`,
+                          null
+                        )
+                      }
+                    />
+                  )}
                   {message.role === "assistant" && message.image && (
                     <GeneratedImageCard
                       src={message.image}
@@ -1113,7 +1300,7 @@ export default function Home() {
                 type="button"
                 className="mode-pill"
                 onClick={() => {
-                  setMode("chat");
+                  setMode("auto");
                   if (!input.trim()) {
                     setInput(
                       "Write a Google Flow & Gemini AI video prompt (4 scenes, 9:16) for: "
@@ -1228,12 +1415,22 @@ export default function Home() {
                 >
                   🖼 Send Image
                 </button>
+                <button
+                  type="button"
+                  className={`attach-btn ${listening ? "listening" : ""}`}
+                  onClick={toggleVoiceInput}
+                  disabled={loading}
+                  title="Speak prompt or MCQs request"
+                  aria-label="Voice input"
+                >
+                  {listening ? "🎙 Listening..." : "🎙 Speak"}
+                </button>
                 <span>
                   {mode === "mcqs"
                     ? "Live MCQs mode: instant interactive quiz."
                     : mode === "image"
                       ? "Image mode: describe style, colors, and subject."
-                      : "Auto: Chat, Vision, MCQs, Images & Google Flow Prompts."}
+                      : "Say or type anything — MCQs, Vision, Images & Google Flow Prompts."}
                 </span>
               </div>
               <button

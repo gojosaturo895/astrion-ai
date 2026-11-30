@@ -48,7 +48,7 @@ function parseDataUrl(dataUrl: string) {
 export async function POST(request: NextRequest) {
   try {
     const apiKey = process.env.GEMINI_API_KEY;
-    const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+    const primaryModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 
     if (!apiKey) {
       return errorResponse("GEMINI_API_KEY is missing.", 500);
@@ -148,68 +148,104 @@ export async function POST(request: NextRequest) {
       return errorResponse("Conversation limit reached.", 400);
     }
 
-    const countMatch = topic.match(/\b(\d{1,2})\s*(?:mcqs?|questions?|q)\b/i);
+    const countMatch = topic.match(/\b(\d{1,2})\s*(?:mcqs?|questions?|sawal|q)\b/i);
     const requestedCount = countMatch
-      ? Math.min(15, Math.max(3, Number(countMatch[1])))
+      ? Math.min(20, Math.max(3, Number(countMatch[1])))
       : 5;
 
-    const promptText = parsedImage
+    const recentHistory = history.slice(-8);
+    const previousImage =
+      !parsedImage
+        ? [...recentHistory]
+            .reverse()
+            .map((m) => (m.image ? parseDataUrl(m.image) : null))
+            .find((img) => img !== null) ?? null
+        : null;
+    const contextImage = parsedImage ?? previousImage;
+
+    const promptText = contextImage
       ? `Create ${requestedCount} high-quality multiple choice questions based on this image${
-          topic ? ` and instruction: "${topic}"` : ""
-        }. Match the language requested by the user (default English).`
-      : `Create ${requestedCount} high-quality multiple choice questions for: "${topic}". Match the language requested by the user (English, Hindi, or Roman Urdu).`;
+          topic ? ` and request: "${topic}"` : ""
+        }. Do not repeat exact previous questions if earlier quizzes exist in history. Match the language requested by the user (English, Hindi, or Roman Urdu).`
+      : `Create ${requestedCount} high-quality multiple choice questions for: "${topic}". If the prompt refers to the ongoing conversation (e.g. "is par", "on this", "more mcqs"), base the quiz on our recent chat messages without repeating earlier questions. Match the language requested by the user (English, Hindi, or Roman Urdu).`;
 
     const parts: Array<
       { text: string } | { inlineData: { mimeType: string; data: string } }
     > = [];
-    if (parsedImage) {
-      parts.push({ inlineData: parsedImage });
+    if (contextImage) {
+      parts.push({ inlineData: contextImage });
     }
     parts.push({ text: promptText });
 
+    const contents = [
+      ...recentHistory.map((item) => ({
+        role: item.role === "assistant" ? "model" : "user",
+        parts: [{ text: item.content }],
+      })),
+      { role: "user" as const, parts },
+    ];
+
     const ai = getAiClient(apiKey);
-    const result = await ai.models.generateContent({
-      model,
-      contents: [{ role: "user", parts }],
-      config: {
-        systemInstruction:
-          "You are ASTRION AI Quiz Master. Generate accurate, clear multiple choice questions with exactly 4 distinct options per question, one unambiguously correct answer index (0-3), and a concise helpful explanation.",
-        temperature: 0.5,
-        maxOutputTokens: 3000,
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            title: { type: Type.STRING },
-            questions: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  question: { type: Type.STRING },
-                  options: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
+    const modelsToTry =
+      primaryModel === "gemini-3.5-flash-lite"
+        ? [primaryModel, "gemini-3.1-flash-lite"]
+        : [primaryModel, "gemini-3.5-flash-lite"];
+
+    let resultText = "";
+    let lastError: unknown = null;
+
+    for (const candidateModel of modelsToTry) {
+      try {
+        const result = await ai.models.generateContent({
+          model: candidateModel,
+          contents,
+          config: {
+            systemInstruction:
+              "You are ASTRION AI Quiz Master. Generate accurate, clear multiple choice questions with exactly 4 distinct options per question, one unambiguously correct answer index (0-3), and a concise helpful explanation.",
+            temperature: 0.5,
+            maxOutputTokens: 4096,
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING },
+                questions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      question: { type: Type.STRING },
+                      options: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
+                      },
+                      correctIndex: { type: Type.INTEGER },
+                      explanation: { type: Type.STRING },
+                    },
+                    required: [
+                      "question",
+                      "options",
+                      "correctIndex",
+                      "explanation",
+                    ],
                   },
-                  correctIndex: { type: Type.INTEGER },
-                  explanation: { type: Type.STRING },
                 },
-                required: [
-                  "question",
-                  "options",
-                  "correctIndex",
-                  "explanation",
-                ],
               },
+              required: ["title", "questions"],
             },
           },
-          required: ["title", "questions"],
-        },
-      },
-    });
+        });
+        resultText = result.text?.trim() || "";
+        if (resultText) break;
+      } catch (err) {
+        lastError = err;
+        console.warn(`MCQs model ${candidateModel} failed, trying fallback:`, err);
+      }
+    }
 
-    const rawJson = result.text?.trim();
+    const rawJson = resultText;
     if (!rawJson) {
+      if (lastError) throw lastError;
       return errorResponse("Could not generate MCQs.", 502);
     }
 
