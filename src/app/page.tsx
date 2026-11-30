@@ -1942,19 +1942,30 @@ export default function Home() {
                       {r}
                     </button>
                   ))}
-                  <select
-                    className="mini-duration-select"
-                    value={videoDuration}
-                    onChange={(e) => setVideoDuration(Number(e.target.value))}
-                    aria-label="Video duration in seconds"
-                    title="Choose video length (1 to 20 seconds)"
-                  >
-                    {Array.from({ length: 20 }, (_, i) => i + 1).map((sec) => (
-                      <option key={sec} value={sec}>
+                  <div className="video-dur-control">
+                    <span className="video-dur-label">1–20s:</span>
+                    <input
+                      type="range"
+                      min={1}
+                      max={20}
+                      step={1}
+                      value={videoDuration}
+                      onChange={(e) => setVideoDuration(Number(e.target.value))}
+                      className="video-dur-slider"
+                      aria-label="Video length from 1 to 20 seconds"
+                    />
+                    <span className="video-dur-value">{videoDuration}s</span>
+                    {([1, 5, 10, 15, 20] as const).map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        className={`mini-ratio-btn ${videoDuration === sec ? "active" : ""}`}
+                        onClick={() => setVideoDuration(sec)}
+                      >
                         {sec}s
-                      </option>
+                      </button>
                     ))}
-                  </select>
+                  </div>
                 </div>
               )}
               <button
@@ -2076,7 +2087,7 @@ export default function Home() {
                 }}
               >
                 <span className="plus-item-icon">🎬</span>
-                <span>Create AI video</span>
+                <span>Create AI video · 1–20s</span>
                 <span className={`plus-price-pill ${videoPro ? "pro" : ""}`}>
                   {videoPro ? "PRO ✓" : "$10/mo"}
                 </span>
@@ -2446,7 +2457,8 @@ export default function Home() {
                           void generateVideo(
                             `Animate smoothly: ${message.content.replace(/^Generated image for:\s*/i, "")}`,
                             message.image || null,
-                            "16:9"
+                            videoRatio,
+                            videoDuration
                           )
                         }
                         onRegenerate={() => regenerateFromMessage(index)}

@@ -796,17 +796,50 @@ button:disabled {
 }
 
 .mode-chip {
-  padding: 5px 8px 5px 10px;
+  padding: 6px 8px 6px 10px;
   background: #252044;
   border-color: var(--purple);
   color: #ffffff;
+  flex-wrap: wrap;
 }
 
 .mini-ratio-switch {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  flex-wrap: wrap;
+  gap: 4px;
   margin-left: 4px;
+}
+
+.video-dur-control {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-left: 6px;
+  padding-left: 6px;
+  border-left: 1px solid #4b427d;
+}
+
+.video-dur-label {
+  font-size: 10px;
+  color: #bfc8df;
+  font-weight: 600;
+}
+
+.video-dur-slider {
+  width: 78px;
+  accent-color: var(--purple);
+  cursor: pointer;
+}
+
+.video-dur-value {
+  min-width: 28px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
 }
 
 .mini-ratio-btn {

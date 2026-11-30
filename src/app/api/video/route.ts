@@ -420,12 +420,19 @@ async function renderClip(
         console.warn("LTX-Video HF token fallback failed:", authErr);
       }
     }
-    // Retry once at 3s if a 5s clip hit GPU memory/timeout.
+    // Retry at 3s or 2s if a 5s clip hit GPU memory/timeout.
     if (clipDurationSec > 3) {
       try {
         return await generateWithLtxSpace(prompt, aspectRatio, 3);
       } catch (retryErr) {
         console.warn("LTX-Video 3s retry failed:", retryErr);
+      }
+    }
+    if (clipDurationSec > 2) {
+      try {
+        return await generateWithLtxSpace(prompt, aspectRatio, 2);
+      } catch (retry2Err) {
+        console.warn("LTX-Video 2s retry failed:", retry2Err);
       }
     }
   }
