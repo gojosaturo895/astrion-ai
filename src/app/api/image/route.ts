@@ -30,54 +30,54 @@ async function generateWithHuggingFace(
   aspectRatio: AspectRatio,
   hfToken: string
 ) {
-  const primaryHfModel =
-    process.env.HF_IMAGE_MODEL || "black-forest-labs/FLUX.1-schnell";
-  const models =
-    primaryHfModel === "black-forest-labs/FLUX.1-schnell"
-      ? [primaryHfModel, "stabilityai/stable-diffusion-xl-base-1.0"]
-      : [primaryHfModel, "black-forest-labs/FLUX.1-schnell"];
-
   const dims = ASPECT_DIMENSIONS[aspectRatio];
-  let lastStatus = 500;
-  let lastError = "Image generation failed.";
-
-  for (const model of models) {
-    const response = await fetch(
-      `https://router.huggingface.co/hf-inference/models/${model}`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${hfToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          inputs: prompt,
-          parameters: {
-            width: dims.width,
-            height: dims.height,
-          },
-        }),
-      }
-    );
-
-    if (response.ok) {
-      const contentType = response.headers.get("content-type") || "image/jpeg";
-      const arrayBuffer = await response.arrayBuffer();
-      const base64 = Buffer.from(arrayBuffer).toString("base64");
-      return {
-        image: `data:${contentType};base64,${base64}`,
-        caption: `Generated image for: ${prompt}`,
-        provider: `huggingface:${model}`,
-      };
+  const response = await fetch(
+    "https://router.huggingface.co/fal-ai/fal-ai/flux/schnell",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${hfToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        prompt,
+        image_size: { width: dims.width, height: dims.height },
+      }),
     }
+  );
 
-    lastStatus = response.status;
+  if (!response.ok) {
     const text = await response.text().catch(() => "");
-    lastError = text || `Hugging Face returned HTTP ${response.status}`;
-    console.warn(`HF model ${model} failed (${response.status}):`, lastError);
+    throw Object.assign(
+      new Error(text || `Hugging Face returned HTTP ${response.status}`),
+      { status: response.status }
+    );
   }
 
-  throw Object.assign(new Error(lastError), { status: lastStatus });
+  const contentType = response.headers.get("content-type") || "image/jpeg";
+  if (contentType.includes("application/json")) {
+    const data = (await response.json()) as {
+      images?: Array<{ url?: string }>;
+    };
+    const imageUrl = data.images?.[0]?.url;
+    if (!imageUrl) throw new Error("Hugging Face returned no image URL.");
+    const imgRes = await fetch(imageUrl);
+    if (!imgRes.ok) throw new Error("Could not download Hugging Face image.");
+    const imgType = imgRes.headers.get("content-type") || "image/jpeg";
+    const base64 = Buffer.from(await imgRes.arrayBuffer()).toString("base64");
+    return {
+      image: `data:${imgType};base64,${base64}`,
+      caption: `Generated image for: ${prompt}`,
+      provider: "huggingface:flux-schnell",
+    };
+  }
+
+  const base64 = Buffer.from(await response.arrayBuffer()).toString("base64");
+  return {
+    image: `data:${contentType};base64,${base64}`,
+    caption: `Generated image for: ${prompt}`,
+    provider: "huggingface:flux-schnell",
+  };
 }
 
 async function generateWithGemini(
@@ -86,47 +86,63 @@ async function generateWithGemini(
   apiKey: string
 ) {
   const ai = new GoogleGenAI({ apiKey });
-  const primaryGeminiImage =
-    process.env.GEMINI_IMAGE_MODEL || "gemini-3.1-flash-image";
-  const models =
-    primaryGeminiImage === "gemini-3.1-flash-image"
-      ? [primaryGeminiImage, "gemini-2.5-flash-image"]
-      : [primaryGeminiImage, "gemini-3.1-flash-image"];
+  const model = process.env.GEMINI_IMAGE_MODEL || "gemini-3.1-flash-image";
 
-  let lastError: unknown = null;
+  const result = await ai.models.generateContent({
+    model,
+    contents: prompt,
+    config: {
+      responseModalities: ["IMAGE", "TEXT"],
+      imageConfig: { aspectRatio },
+    },
+  });
 
-  for (const model of models) {
-    try {
-      const result = await ai.models.generateContent({
-        model,
-        contents: prompt,
-        config: {
-          responseModalities: ["IMAGE", "TEXT"],
-          imageConfig: { aspectRatio },
-        },
-      });
+  const parts = result.candidates?.[0]?.content?.parts || [];
+  const imagePart = parts.find((part) => part.inlineData?.data);
+  const textPart = parts.find((part) => part.text?.trim());
 
-      const parts = result.candidates?.[0]?.content?.parts || [];
-      const imagePart = parts.find((part) => part.inlineData?.data);
-      const textPart = parts.find((part) => part.text?.trim());
-
-      if (!imagePart?.inlineData?.data) {
-        throw new Error("Gemini did not return an image.");
-      }
-
-      const mimeType = imagePart.inlineData.mimeType || "image/png";
-      return {
-        image: `data:${mimeType};base64,${imagePart.inlineData.data}`,
-        caption: textPart?.text?.trim() || `Generated image for: ${prompt}`,
-        provider: `gemini:${model}`,
-      };
-    } catch (error) {
-      lastError = error;
-      console.warn(`Gemini image model ${model} failed:`, error);
-    }
+  if (!imagePart?.inlineData?.data) {
+    throw new Error("Gemini did not return an image.");
   }
 
-  throw lastError ?? new Error("Gemini image generation failed.");
+  const mimeType = imagePart.inlineData.mimeType || "image/png";
+  return {
+    image: `data:${mimeType};base64,${imagePart.inlineData.data}`,
+    caption: textPart?.text?.trim() || `Generated image for: ${prompt}`,
+    provider: `gemini:${model}`,
+  };
+}
+
+async function generateWithPollinations(
+  prompt: string,
+  aspectRatio: AspectRatio
+) {
+  const dims = ASPECT_DIMENSIONS[aspectRatio];
+  const seed = Math.floor(Math.random() * 1_000_000);
+  const targetUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+    prompt
+  )}?width=${dims.width}&height=${dims.height}&nologo=true&seed=${seed}`;
+
+  const response = await fetch(targetUrl, {
+    headers: { Accept: "image/*" },
+    signal: AbortSignal.timeout(30_000),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Image provider returned HTTP ${response.status}`);
+  }
+
+  const contentType = response.headers.get("content-type") || "image/jpeg";
+  if (!contentType.startsWith("image/")) {
+    throw new Error("Image provider did not return an image.");
+  }
+
+  const base64 = Buffer.from(await response.arrayBuffer()).toString("base64");
+  return {
+    image: `data:${contentType};base64,${base64}`,
+    caption: `Generated image for: ${prompt}`,
+    provider: "pollinations",
+  };
 }
 
 export async function POST(request: NextRequest) {
@@ -221,43 +237,29 @@ export async function POST(request: NextRequest) {
     const hfToken =
       process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY || "";
     const geminiKey = process.env.GEMINI_API_KEY || "";
-    const preferGemini = process.env.IMAGE_PROVIDER === "gemini";
 
-    if (!hfToken && !geminiKey) {
-      return errorResponse(
-        "Image generation is not configured (missing HF_TOKEN or GEMINI_API_KEY).",
-        500
-      );
-    }
+    let generated: { image: string; caption: string; provider: string } | null =
+      null;
 
-    let generated: { image: string; caption: string; provider: string };
-
-    if (hfToken && !preferGemini) {
+    // Try configured paid/credit providers first if available, then fall back to free generation.
+    if (hfToken) {
       try {
         generated = await generateWithHuggingFace(prompt, aspectRatio, hfToken);
       } catch (hfErr) {
-        if (geminiKey) {
-          generated = await generateWithGemini(prompt, aspectRatio, geminiKey);
-        } else {
-          throw hfErr;
-        }
+        console.warn("Hugging Face image fallback triggered:", hfErr);
       }
-    } else if (geminiKey) {
+    }
+
+    if (!generated && geminiKey) {
       try {
         generated = await generateWithGemini(prompt, aspectRatio, geminiKey);
       } catch (gemErr) {
-        if (hfToken) {
-          generated = await generateWithHuggingFace(
-            prompt,
-            aspectRatio,
-            hfToken
-          );
-        } else {
-          throw gemErr;
-        }
+        console.warn("Gemini image fallback triggered:", gemErr);
       }
-    } else {
-      generated = await generateWithHuggingFace(prompt, aspectRatio, hfToken);
+    }
+
+    if (!generated) {
+      generated = await generateWithPollinations(prompt, aspectRatio);
     }
 
     const newHistory: Message[] = [
@@ -307,23 +309,8 @@ export async function POST(request: NextRequest) {
       caption: generated.caption,
       provider: generated.provider,
     });
-  } catch (error: unknown) {
+  } catch (error) {
     console.error("ASTRION image generation error:", error);
-    const status =
-      typeof error === "object" &&
-      error !== null &&
-      "status" in error &&
-      typeof (error as { status?: unknown }).status === "number"
-        ? (error as { status: number }).status
-        : 500;
-
-    if (status === 429) {
-      return errorResponse(
-        "Image quota unavailable on the free Gemini tier. Add a free Hugging Face HF_TOKEN or enable Gemini billing in Vercel env vars.",
-        429
-      );
-    }
-
     return errorResponse(
       "Image generation is temporarily unavailable. Please try again.",
       500
