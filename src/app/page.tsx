@@ -1,7 +1,7 @@
 "use client";
 /* eslint-disable @next/next/no-img-element */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 
@@ -21,6 +21,94 @@ type Chat = {
 const ASPECT_RATIOS = ["1:1", "16:9", "9:16", "4:3", "3:4"] as const;
 type AspectRatio = (typeof ASPECT_RATIOS)[number];
 
+const NON_IMAGE_NOUNS =
+  /\b(video|videos|youtube|short|shorts|reel|reels|script|story|stories|code|coding|app|website|site|webpage|page|component|program|function|api|sql|database|javascript|typescript|python|html|css|react|nextjs|java|calculator|plan|schedule|list|ideas|idea|poem|essay|email|letter|resume|joke|comedy|song|lyrics|summary|table|chart|note|notes|game|bot|project|tutorial|guide|explain|difference|how|why|what|when|who|laugh|smile|sense|sure)\b/i;
+
+const EXPLICIT_IMAGE_WORDS =
+  /\b(image|images|img|picture|pictures|pic|pics|photo|photos|wallpaper|wallpapers|poster|avatar|portrait|logo|illustration|artwork|sketch|painting|thumbnail|tasveer)\b/i;
+
+const VISUAL_ACTION_START =
+  /^(please\s+)?(make|draw|paint|sketch|generate|create|design|show|render|banao|bana\s+do|dikhao)\b/i;
+
+function isImageIntent(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (/^(how|what|why|when|who|explain|tell me about|write)\b/i.test(trimmed)) {
+    return false;
+  }
+  if (NON_IMAGE_NOUNS.test(trimmed)) {
+    return false;
+  }
+  if (EXPLICIT_IMAGE_WORDS.test(trimmed)) {
+    return true;
+  }
+  return VISUAL_ACTION_START.test(trimmed);
+}
+
+function renderInlineFormatting(text: string) {
+  const segments = text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g);
+  return segments.map((part, i) => {
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code className="inline-code" key={i}>
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return <strong key={i}>{part.slice(2, -2)}</strong>;
+    }
+    return <Fragment key={i}>{part}</Fragment>;
+  });
+}
+
+function FormattedMessage({ content }: { content: string }) {
+  const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+  const blocks = content.split(/(```[\s\S]*?```)/g);
+
+  return (
+    <div className="message-content">
+      {blocks.map((block, index) => {
+        if (block.startsWith("```") && block.endsWith("```") && block.length >= 6) {
+          const inner = block.slice(3, -3);
+          const firstNewline = inner.indexOf("\n");
+          const lang =
+            firstNewline >= 0 ? inner.slice(0, firstNewline).trim() : "";
+          const code =
+            firstNewline >= 0
+              ? inner.slice(firstNewline + 1).replace(/\n$/, "")
+              : inner;
+
+          return (
+            <div className="code-block" key={index}>
+              <div className="code-header">
+                <span>{lang || "code"}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(code);
+                    setCopiedIndex(index);
+                    setTimeout(() => setCopiedIndex(null), 1500);
+                  }}
+                >
+                  {copiedIndex === index ? "Copied ✓" : "Copy"}
+                </button>
+              </div>
+              <pre>
+                <code>{code}</code>
+              </pre>
+            </div>
+          );
+        }
+
+        return (
+          <Fragment key={index}>{renderInlineFormatting(block)}</Fragment>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function Home() {
   const supabase = useMemo(() => createClient(), []);
   const [user, setUser] = useState<User | null>(null);
@@ -34,9 +122,10 @@ export default function Home() {
   const [currentChat, setCurrentChat] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
-  const [mode, setMode] = useState<"chat" | "image">("chat");
+  const [mode, setMode] = useState<"auto" | "chat" | "image">("auto");
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>("1:1");
   const [loading, setLoading] = useState(false);
+  const [loadingKind, setLoadingKind] = useState<"chat" | "image">("chat");
   const [streaming, setStreaming] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -218,6 +307,7 @@ export default function Home() {
       ...previous,
       { role: "user", content: `[Image] ${prompt}` },
     ]);
+    setLoadingKind("image");
     setLoading(true);
     setStreaming(false);
 
@@ -301,6 +391,7 @@ export default function Home() {
       ...previous,
       { role: "user", content: prompt },
     ]);
+    setLoadingKind("chat");
     setLoading(true);
     setStreaming(false);
 
@@ -439,10 +530,12 @@ export default function Home() {
   }
 
   function handleSubmit() {
-    if (mode === "image") {
-      void generateImage();
+    const prompt = input.trim();
+    if (!prompt || loading || !user) return;
+    if (mode === "image" || (mode === "auto" && isImageIntent(prompt))) {
+      void generateImage(prompt);
     } else {
-      void sendMessage();
+      void sendMessage(prompt);
     }
   }
 
@@ -574,7 +667,7 @@ export default function Home() {
           <div className="topbar-brand">ASTRION AI</div>
           <div className="status">
             <span />
-            Gemini connected
+            Smart AI online
           </div>
         </header>
 
@@ -582,23 +675,23 @@ export default function Home() {
           <section className="welcome">
             <div className="welcome-icon">✦</div>
             <h1>Where should we begin?</h1>
-            <p>Your ideas deserve intelligent answers.</p>
+            <p>Ask anything, generate images, or create viral video scripts.</p>
 
             <div className="prompt-grid">
               {[
                 [
-                  "✧",
-                  "YouTube ideas",
-                  "Give me 10 viral YouTube Shorts ideas.",
+                  "◈",
+                  "Make Gojo art",
+                  "make gojo",
+                  "image",
+                ],
+                [
+                  "▶",
+                  "Viral AI Video",
+                  "Make a viral Sheru Bhai style AI YouTube Shorts video script with scene-by-scene AI prompts.",
                   "chat",
                 ],
                 ["⌘", "Programming", "Teach me JavaScript step by step.", "chat"],
-                [
-                  "◈",
-                  "Generate image",
-                  "A futuristic neon cyberpunk city at night, ultra detailed digital art",
-                  "image",
-                ],
                 [
                   "✦",
                   "Explore AI",
@@ -610,10 +703,8 @@ export default function Home() {
                   key={title}
                   onClick={() => {
                     if (cardMode === "image") {
-                      setMode("image");
                       void generateImage(prompt);
                     } else {
-                      setMode("chat");
                       void sendMessage(prompt);
                     }
                   }}
@@ -641,7 +732,7 @@ export default function Home() {
                   <strong>
                     {message.role === "assistant" ? "ASTRION AI" : "YOU"}
                   </strong>
-                  <div className="message-content">{message.content}</div>
+                  <FormattedMessage content={message.content} />
                   {message.image && (
                     <div className="generated-image-wrap">
                       <img
@@ -665,7 +756,7 @@ export default function Home() {
             {loading && !streaming && (
               <div className="thinking">
                 <span className="thinking-dot" />
-                {mode === "image"
+                {loadingKind === "image"
                   ? "ASTRION is creating your image..."
                   : "ASTRION is thinking..."}
               </div>
@@ -680,11 +771,19 @@ export default function Home() {
             <div className="mode-toggle">
               <button
                 type="button"
+                className={`mode-pill ${mode === "auto" ? "active" : ""}`}
+                onClick={() => setMode("auto")}
+                disabled={loading}
+              >
+                ✦ Auto
+              </button>
+              <button
+                type="button"
                 className={`mode-pill ${mode === "chat" ? "active" : ""}`}
                 onClick={() => setMode("chat")}
                 disabled={loading}
               >
-                ✦ Chat
+                💬 Chat
               </button>
               <button
                 type="button"
@@ -696,7 +795,7 @@ export default function Home() {
               </button>
             </div>
 
-            {mode === "image" && (
+            {(mode === "image" || mode === "auto") && (
               <div className="ratio-picker">
                 {ASPECT_RATIOS.map((ratio) => (
                   <button
@@ -727,8 +826,10 @@ export default function Home() {
               onChange={(e) => setInput(e.target.value)}
               placeholder={
                 mode === "image"
-                  ? "Describe the image you want ASTRION to create..."
-                  : "Message ASTRION AI..."
+                  ? "Describe any image (e.g. make gojo, cyberpunk lion)..."
+                  : mode === "auto"
+                    ? "Ask anything or say 'make gojo', 'make viral video script'..."
+                    : "Message ASTRION AI..."
               }
               rows={2}
               maxLength={mode === "image" ? 2000 : 12000}
@@ -747,7 +848,9 @@ export default function Home() {
               <span>
                 {mode === "image"
                   ? "Image mode: describe style, colors, and subject."
-                  : "AI can make mistakes. Verify important information."}
+                  : mode === "auto"
+                    ? "Smart mode: automatically generates images or answers."
+                    : "AI can make mistakes. Verify important information."}
               </span>
               <button
                 type="submit"
@@ -760,7 +863,7 @@ export default function Home() {
               </button>
             </div>
           </form>
-          <p className="footer-note">ASTRION AI · Powered by Gemini</p>
+          <p className="footer-note">ASTRION AI · Smart Assistant &amp; Image Studio</p>
         </div>
       </section>
     </main>

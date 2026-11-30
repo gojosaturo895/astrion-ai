@@ -25,6 +25,41 @@ function errorResponse(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
 }
 
+async function enhanceImagePrompt(rawPrompt: string, geminiKey: string) {
+  const cleaned = rawPrompt
+    .replace(/^(please\s+)?(make|create|generate|draw|paint|sketch|design|show)\s+(me\s+)?(a|an|the)?\s*/i, "")
+    .replace(/^(image|picture|pic|photo|wallpaper|artwork|drawing)\s+(of\s+)?/i, "")
+    .trim() || rawPrompt;
+
+  if (!geminiKey) return cleaned;
+
+  try {
+    const ai = new GoogleGenAI({ apiKey: geminiKey });
+    const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+    const result = await Promise.race([
+      ai.models.generateContent({
+        model,
+        contents: rawPrompt,
+        config: {
+          systemInstruction:
+            "Turn the user's short request into one vivid, ultra-detailed English text-to-image prompt (max 45 words). Preserve the exact character, person, or subject requested (e.g. 'make gojo' -> Satoru Gojo from Jujutsu Kaisen, spiky white hair, glowing blue Six Eyes, dark outfit, purple energy aura, anime art). Include style, lighting, and detail. Output ONLY the prompt text with no quotes.",
+          temperature: 0.6,
+          maxOutputTokens: 120,
+        },
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("Prompt enhancer timeout")), 3500)
+      ),
+    ]);
+
+    const enhanced = result.text?.trim().replace(/^["']|["']$/g, "");
+    return enhanced || cleaned;
+  } catch (err) {
+    console.warn("Prompt enhancer fallback to cleaned prompt:", err);
+    return cleaned;
+  }
+}
+
 async function generateWithHuggingFace(
   prompt: string,
   aspectRatio: AspectRatio,
@@ -237,6 +272,7 @@ export async function POST(request: NextRequest) {
     const hfToken =
       process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY || "";
     const geminiKey = process.env.GEMINI_API_KEY || "";
+    const visualPrompt = await enhanceImagePrompt(prompt, geminiKey);
 
     let generated: { image: string; caption: string; provider: string } | null =
       null;
@@ -244,7 +280,11 @@ export async function POST(request: NextRequest) {
     // Try configured paid/credit providers first if available, then fall back to free generation.
     if (hfToken) {
       try {
-        generated = await generateWithHuggingFace(prompt, aspectRatio, hfToken);
+        generated = await generateWithHuggingFace(
+          visualPrompt,
+          aspectRatio,
+          hfToken
+        );
       } catch (hfErr) {
         console.warn("Hugging Face image fallback triggered:", hfErr);
       }
@@ -252,20 +292,26 @@ export async function POST(request: NextRequest) {
 
     if (!generated && geminiKey) {
       try {
-        generated = await generateWithGemini(prompt, aspectRatio, geminiKey);
+        generated = await generateWithGemini(
+          visualPrompt,
+          aspectRatio,
+          geminiKey
+        );
       } catch (gemErr) {
         console.warn("Gemini image fallback triggered:", gemErr);
       }
     }
 
     if (!generated) {
-      generated = await generateWithPollinations(prompt, aspectRatio);
+      generated = await generateWithPollinations(visualPrompt, aspectRatio);
     }
+
+    const displayCaption = `Generated image for: ${prompt}`;
 
     const newHistory: Message[] = [
       ...history,
       { role: "user", content: `[Image] ${prompt}` },
-      { role: "assistant", content: generated.caption, image: generated.image },
+      { role: "assistant", content: displayCaption, image: generated.image },
     ];
 
     let savedChatId = chatId;
@@ -306,7 +352,7 @@ export async function POST(request: NextRequest) {
       success: true,
       chatId: savedChatId,
       image: generated.image,
-      caption: generated.caption,
+      caption: displayCaption,
       provider: generated.provider,
     });
   } catch (error) {
