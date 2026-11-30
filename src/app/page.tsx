@@ -1,4 +1,5 @@
 "use client";
+/* eslint-disable @next/next/no-img-element */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { User } from "@supabase/supabase-js";
@@ -7,6 +8,7 @@ import { createClient } from "@/lib/supabase/client";
 type Message = {
   role: "user" | "assistant";
   content: string;
+  image?: string;
 };
 
 type Chat = {
@@ -15,6 +17,9 @@ type Chat = {
   updated_at: string;
   messages?: Message[];
 };
+
+const ASPECT_RATIOS = ["1:1", "16:9", "9:16", "4:3", "3:4"] as const;
+type AspectRatio = (typeof ASPECT_RATIOS)[number];
 
 export default function Home() {
   const supabase = useMemo(() => createClient(), []);
@@ -29,6 +34,8 @@ export default function Home() {
   const [currentChat, setCurrentChat] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
+  const [mode, setMode] = useState<"chat" | "image">("chat");
+  const [aspectRatio, setAspectRatio] = useState<AspectRatio>("1:1");
   const [loading, setLoading] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -201,6 +208,89 @@ export default function Home() {
     await loadChats();
   }
 
+  // Generate an image via /api/image.
+  async function generateImage(text?: string) {
+    const prompt = (text ?? input).trim();
+    if (!prompt || loading || !user) return;
+
+    setInput("");
+    setMessages((previous) => [
+      ...previous,
+      { role: "user", content: `[Image] ${prompt}` },
+    ]);
+    setLoading(true);
+    setStreaming(false);
+
+    try {
+      const { data: sessionData, error: sessionError } =
+        await supabase.auth.getSession();
+
+      if (sessionError || !sessionData.session) {
+        throw new Error("Your session expired. Please sign in again.");
+      }
+
+      const response = await fetch("/api/image", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sessionData.session.access_token}`,
+        },
+        body: JSON.stringify({
+          prompt,
+          chatId: currentChat,
+          aspectRatio,
+        }),
+      });
+
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || "Image generation failed.");
+      }
+
+      const savedId = result.chatId as string;
+      setCurrentChat(savedId);
+      setMessages((previous) => [
+        ...previous,
+        {
+          role: "assistant",
+          content: result.caption || `Generated image for: ${prompt}`,
+          image: result.image,
+        },
+      ]);
+
+      setChats((previous) => {
+        const existing = previous.find((c) => c.id === savedId);
+        const now = new Date().toISOString();
+        if (existing) {
+          return [
+            { ...existing, updated_at: now },
+            ...previous.filter((c) => c.id !== savedId),
+          ];
+        }
+        return [
+          {
+            id: savedId,
+            title: `🎨 ${prompt.slice(0, 65)}`,
+            updated_at: now,
+          },
+          ...previous,
+        ];
+      });
+    } catch (error: unknown) {
+      const msg =
+        error instanceof Error ? error.message : "Image generation failed.";
+      setMessages((previous) => [
+        ...previous,
+        {
+          role: "assistant",
+          content: "Sorry, could not generate image: " + msg,
+        },
+      ]);
+    } finally {
+      setLoading(false);
+    }
+  }
+
   // Send prompt to the secure server API and stream the response live.
   async function sendMessage(text?: string) {
     const prompt = (text ?? input).trim();
@@ -348,6 +438,14 @@ export default function Home() {
     }
   }
 
+  function handleSubmit() {
+    if (mode === "image") {
+      void generateImage();
+    } else {
+      void sendMessage();
+    }
+  }
+
   // Not signed in: show authentication screen.
   if (!user) {
     return (
@@ -492,22 +590,33 @@ export default function Home() {
                   "✧",
                   "YouTube ideas",
                   "Give me 10 viral YouTube Shorts ideas.",
+                  "chat",
                 ],
-                ["⌘", "Programming", "Teach me JavaScript step by step."],
+                ["⌘", "Programming", "Teach me JavaScript step by step.", "chat"],
                 [
                   "◈",
-                  "Creative writing",
-                  "Write a funny original comedy story.",
+                  "Generate image",
+                  "A futuristic neon cyberpunk city at night, ultra detailed digital art",
+                  "image",
                 ],
                 [
                   "✦",
                   "Explore AI",
                   "Explain how artificial intelligence works.",
+                  "chat",
                 ],
-              ].map(([icon, title, prompt]) => (
+              ].map(([icon, title, prompt, cardMode]) => (
                 <button
                   key={title}
-                  onClick={() => sendMessage(prompt)}
+                  onClick={() => {
+                    if (cardMode === "image") {
+                      setMode("image");
+                      void generateImage(prompt);
+                    } else {
+                      setMode("chat");
+                      void sendMessage(prompt);
+                    }
+                  }}
                   className="prompt-card"
                 >
                   <span>{icon}</span>
@@ -533,6 +642,22 @@ export default function Home() {
                     {message.role === "assistant" ? "ASTRION AI" : "YOU"}
                   </strong>
                   <div className="message-content">{message.content}</div>
+                  {message.image && (
+                    <div className="generated-image-wrap">
+                      <img
+                        src={message.image}
+                        alt={message.content || "Generated by ASTRION AI"}
+                        className="generated-image"
+                      />
+                      <a
+                        href={message.image}
+                        download={`astrion-image-${index + 1}.png`}
+                        className="download-image-btn"
+                      >
+                        ↓ Download Image
+                      </a>
+                    </div>
+                  )}
                 </div>
               </article>
             ))}
@@ -540,7 +665,9 @@ export default function Home() {
             {loading && !streaming && (
               <div className="thinking">
                 <span className="thinking-dot" />
-                ASTRION is thinking...
+                {mode === "image"
+                  ? "ASTRION is creating your image..."
+                  : "ASTRION is thinking..."}
               </div>
             )}
 
@@ -549,19 +676,62 @@ export default function Home() {
         )}
 
         <div className="composer-area">
+          <div className="composer-mode-bar">
+            <div className="mode-toggle">
+              <button
+                type="button"
+                className={`mode-pill ${mode === "chat" ? "active" : ""}`}
+                onClick={() => setMode("chat")}
+                disabled={loading}
+              >
+                ✦ Chat
+              </button>
+              <button
+                type="button"
+                className={`mode-pill ${mode === "image" ? "active" : ""}`}
+                onClick={() => setMode("image")}
+                disabled={loading}
+              >
+                ◈ Image
+              </button>
+            </div>
+
+            {mode === "image" && (
+              <div className="ratio-picker">
+                {ASPECT_RATIOS.map((ratio) => (
+                  <button
+                    key={ratio}
+                    type="button"
+                    className={`ratio-pill ${
+                      aspectRatio === ratio ? "active" : ""
+                    }`}
+                    onClick={() => setAspectRatio(ratio)}
+                    disabled={loading}
+                  >
+                    {ratio}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
           <form
             className="composer"
             onSubmit={(e) => {
               e.preventDefault();
-              sendMessage();
+              handleSubmit();
             }}
           >
             <textarea
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Message ASTRION AI..."
+              placeholder={
+                mode === "image"
+                  ? "Describe the image you want ASTRION to create..."
+                  : "Message ASTRION AI..."
+              }
               rows={2}
-              maxLength={12000}
+              maxLength={mode === "image" ? 2000 : 12000}
               onKeyDown={(e) => {
                 if (
                   e.key === "Enter" &&
@@ -569,16 +739,22 @@ export default function Home() {
                   !e.nativeEvent.isComposing
                 ) {
                   e.preventDefault();
-                  sendMessage();
+                  handleSubmit();
                 }
               }}
             />
             <div className="composer-bottom">
-              <span>AI can make mistakes. Verify important information.</span>
+              <span>
+                {mode === "image"
+                  ? "Image mode: describe style, colors, and subject."
+                  : "AI can make mistakes. Verify important information."}
+              </span>
               <button
                 type="submit"
                 disabled={loading || !input.trim()}
-                aria-label="Send message"
+                aria-label={
+                  mode === "image" ? "Generate image" : "Send message"
+                }
               >
                 ↑
               </button>

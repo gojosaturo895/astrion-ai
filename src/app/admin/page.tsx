@@ -1,4 +1,5 @@
 "use client";
+/* eslint-disable @next/next/no-img-element */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -8,6 +9,7 @@ import { createClient } from "@/lib/supabase/client";
 type Message = {
   role: "user" | "assistant";
   content: string;
+  image?: string;
 };
 
 type AdminUser = {
@@ -399,6 +401,14 @@ export default function AdminPage() {
                           {m.role === "user" ? conv.userEmail : "ASTRION AI"}
                         </strong>
                         <div className="admin-thread-text">{m.content}</div>
+                        {m.image && (
+                          <img
+                            src={m.image}
+                            alt={m.content || "Generated image"}
+                            className="generated-image"
+                            style={{ marginTop: 10, maxWidth: 300 }}
+                          />
+                        )}
                       </div>
                     ))}
                   </div>

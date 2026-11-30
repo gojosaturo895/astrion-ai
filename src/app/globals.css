@@ -510,6 +510,73 @@ button:disabled {
   margin: 12px 0 0;
 }
 
+.composer-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.mode-toggle,
+.ratio-picker {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mode-pill,
+.ratio-pill {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 6px 13px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.mode-pill.active,
+.ratio-pill.active {
+  background: #252044;
+  border-color: var(--purple);
+  color: white;
+}
+
+.generated-image-wrap {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.generated-image {
+  width: 100%;
+  max-width: 440px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: #0d1220;
+  display: block;
+}
+
+.download-image-btn {
+  display: inline-block;
+  background: #252044;
+  border: 1px solid #4b427d;
+  color: white;
+  text-decoration: none;
+  border-radius: 9px;
+  padding: 7px 13px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.download-image-btn:hover {
+  background: #332b5b;
+}
+
 .mobile-overlay {
   display: none;
 }
