@@ -148,23 +148,84 @@ async function generateWithGemini(
   };
 }
 
+async function generateWithCloudflare(
+  prompt: string,
+  accountId: string,
+  apiToken: string
+) {
+  const response = await fetch(
+    `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/black-forest-labs/flux-1-schnell`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ prompt, steps: 4 }),
+      signal: AbortSignal.timeout(30_000),
+    }
+  );
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw Object.assign(
+      new Error(text || `Cloudflare AI returned HTTP ${response.status}`),
+      { status: response.status }
+    );
+  }
+
+  const contentType = response.headers.get("content-type") || "image/png";
+  if (contentType.includes("application/json")) {
+    const json = (await response.json()) as {
+      result?: { image?: string };
+    };
+    const b64 = json.result?.image;
+    if (!b64) throw new Error("Cloudflare AI returned no image.");
+    return {
+      image: `data:image/jpeg;base64,${b64}`,
+      caption: `Generated image for: ${prompt}`,
+      provider: "cloudflare:flux-1-schnell",
+    };
+  }
+
+  const base64 = Buffer.from(await response.arrayBuffer()).toString("base64");
+  return {
+    image: `data:${contentType};base64,${base64}`,
+    caption: `Generated image for: ${prompt}`,
+    provider: "cloudflare:flux-1-schnell",
+  };
+}
+
 async function generateWithPollinations(
   prompt: string,
-  aspectRatio: AspectRatio
+  aspectRatio: AspectRatio,
+  pollinationsKey?: string
 ) {
   const dims = ASPECT_DIMENSIONS[aspectRatio];
   const seed = Math.floor(Math.random() * 1_000_000);
-  const targetUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
-    prompt
-  )}?width=${dims.width}&height=${dims.height}&nologo=true&seed=${seed}`;
+  const targetUrl = pollinationsKey
+    ? `https://gen.pollinations.ai/image/${encodeURIComponent(
+        prompt
+      )}?model=flux&width=${dims.width}&height=${dims.height}&nologo=true&seed=${seed}`
+    : `https://image.pollinations.ai/prompt/${encodeURIComponent(
+        prompt
+      )}?width=${dims.width}&height=${dims.height}&nologo=true&seed=${seed}`;
+
+  const headers: Record<string, string> = { Accept: "image/*" };
+  if (pollinationsKey) {
+    headers.Authorization = `Bearer ${pollinationsKey}`;
+  }
 
   const response = await fetch(targetUrl, {
-    headers: { Accept: "image/*" },
+    headers,
     signal: AbortSignal.timeout(30_000),
   });
 
   if (!response.ok) {
-    throw new Error(`Image provider returned HTTP ${response.status}`);
+    throw Object.assign(
+      new Error(`Image provider returned HTTP ${response.status}`),
+      { status: response.status }
+    );
   }
 
   const contentType = response.headers.get("content-type") || "image/jpeg";
@@ -176,7 +237,7 @@ async function generateWithPollinations(
   return {
     image: `data:${contentType};base64,${base64}`,
     caption: `Generated image for: ${prompt}`,
-    provider: "pollinations",
+    provider: pollinationsKey ? "pollinations:gen" : "pollinations:free",
   };
 }
 
@@ -272,13 +333,40 @@ export async function POST(request: NextRequest) {
     const hfToken =
       process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY || "";
     const geminiKey = process.env.GEMINI_API_KEY || "";
+    const cfAccountId = process.env.CLOUDFLARE_ACCOUNT_ID || "";
+    const cfToken = process.env.CLOUDFLARE_API_TOKEN || "";
+    const pollinationsKey = process.env.POLLINATIONS_API_KEY || "";
     const visualPrompt = await enhanceImagePrompt(prompt, geminiKey);
 
     let generated: { image: string; caption: string; provider: string } | null =
       null;
 
-    // Try configured paid/credit providers first if available, then fall back to free generation.
-    if (hfToken) {
+    // Try configured providers in order, then fall back to free endpoints.
+    if (pollinationsKey) {
+      try {
+        generated = await generateWithPollinations(
+          visualPrompt,
+          aspectRatio,
+          pollinationsKey
+        );
+      } catch (polErr) {
+        console.warn("Authenticated Pollinations fallback triggered:", polErr);
+      }
+    }
+
+    if (!generated && cfAccountId && cfToken) {
+      try {
+        generated = await generateWithCloudflare(
+          visualPrompt,
+          cfAccountId,
+          cfToken
+        );
+      } catch (cfErr) {
+        console.warn("Cloudflare image fallback triggered:", cfErr);
+      }
+    }
+
+    if (!generated && hfToken) {
       try {
         generated = await generateWithHuggingFace(
           visualPrompt,
@@ -355,8 +443,23 @@ export async function POST(request: NextRequest) {
       caption: displayCaption,
       provider: generated.provider,
     });
-  } catch (error) {
+  } catch (error: unknown) {
     console.error("ASTRION image generation error:", error);
+    const status =
+      typeof error === "object" &&
+      error !== null &&
+      "status" in error &&
+      typeof (error as { status?: unknown }).status === "number"
+        ? (error as { status: number }).status
+        : 500;
+
+    if (status === 402 || status === 429) {
+      return errorResponse(
+        "Free image quota reached on shared servers. Add a free POLLINATIONS_API_KEY (from enter.pollinations.ai) or Cloudflare Workers AI key in Vercel.",
+        status
+      );
+    }
+
     return errorResponse(
       "Image generation is temporarily unavailable. Please try again.",
       500
