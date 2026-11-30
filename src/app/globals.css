@@ -179,11 +179,27 @@ button:disabled {
   background: #332b5b;
 }
 
+.sidebar-search {
+  width: 100%;
+  margin-top: 12px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: #131a2b;
+  color: #f4f5fc;
+  font-size: 12px;
+  outline: none;
+}
+
+.sidebar-search:focus {
+  border-color: var(--purple);
+}
+
 .history-label {
   color: var(--muted);
   font-size: 10px;
   letter-spacing: 1.3px;
-  margin: 30px 5px 13px;
+  margin: 20px 5px 11px;
 }
 
 .chat-list {
@@ -432,10 +448,74 @@ button:disabled {
   margin: 4px 0;
 }
 
-.md-bullet {
+.md-bullet,
+.md-num {
   color: #aa9eff;
   font-weight: 700;
   line-height: 1.7;
+}
+
+.md-quote {
+  margin: 8px 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--purple);
+  background: #11182a;
+  color: #d0d8ed;
+  border-radius: 0 8px 8px 0;
+}
+
+.md-table-wrap {
+  margin: 12px 0;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #0d1323;
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.md-table th,
+.md-table td {
+  padding: 8px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+
+.md-table th {
+  background: #151d32;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.md-table tr:last-child td {
+  border-bottom: none;
+}
+
+.msg-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.msg-action-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: #8f9bb3;
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-size: 11px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.msg-action-btn:hover:not(:disabled) {
+  background: #192136;
+  color: #f4f5fc;
 }
 
 .thinking {
@@ -559,6 +639,34 @@ button:disabled {
   background: #2e3854;
   color: #7d89a3;
   opacity: 1;
+}
+
+.chatgpt-send-btn.stop {
+  background: #f4f5fc;
+  color: #0b0f1b;
+  font-size: 13px;
+}
+
+.main-panel.drag-active::after {
+  content: "Drop image or notes file to attach";
+  position: absolute;
+  inset: 14px;
+  border-radius: 18px;
+  border: 2px dashed var(--purple);
+  background: rgba(13, 18, 32, 0.85);
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+  z-index: 25;
+  pointer-events: none;
+}
+
+.attached-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .attached-preview {
@@ -855,6 +963,54 @@ button:disabled {
   border: 1px solid var(--border);
   background: #0d1220;
   display: block;
+}
+
+.clickable-image {
+  cursor: zoom-in;
+}
+
+.image-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lightbox-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(5, 8, 15, 0.9);
+  display: grid;
+  place-items: center;
+  z-index: 50;
+  padding: 20px;
+}
+
+.lightbox-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  max-width: 92vw;
+  max-height: 90vh;
+}
+
+.lightbox-content img {
+  max-width: 90vw;
+  max-height: 78vh;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  object-fit: contain;
+}
+
+.lightbox-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.admin-mini-btn.active {
+  background: var(--purple);
+  border-color: var(--purple);
 }
 
 .download-image-btn {

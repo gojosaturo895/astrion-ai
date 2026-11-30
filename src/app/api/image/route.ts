@@ -124,7 +124,7 @@ async function generateWithZImageTurbo(
     method: "POST",
     headers,
     body: JSON.stringify({
-      data: [prompt, ZIMAGE_RESOLUTIONS[aspectRatio], 42, 8, 3, true, []],
+      data: [prompt, ZIMAGE_RESOLUTIONS[aspectRatio], 42, 9, 3, true, []],
     }),
     signal: AbortSignal.timeout(15_000),
   });
@@ -590,6 +590,7 @@ export async function POST(request: NextRequest) {
       chatId: savedChatId,
       image: generated.image,
       caption: displayCaption,
+      prompt,
       provider: generated.provider,
     });
   } catch (error: unknown) {

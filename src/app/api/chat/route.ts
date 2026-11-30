@@ -66,9 +66,11 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const rawMessage = String(body.message || "").trim();
     const imageData = typeof body.imageData === "string" ? body.imageData : "";
+    const fileText = typeof body.fileText === "string" ? body.fileText.slice(0, 20000) : "";
+    const fileName = typeof body.fileName === "string" ? body.fileName.slice(0, 120) : "";
     const chatId = body.chatId ? String(body.chatId) : null;
 
-    if ((!rawMessage && !imageData) || rawMessage.length > 12000) {
+    if ((!rawMessage && !imageData && !fileText) || rawMessage.length > 12000) {
       return errorResponse("Message must be 1–12000 characters.", 400);
     }
 
@@ -85,8 +87,17 @@ export async function POST(request: NextRequest) {
       return errorResponse("Invalid conversation ID.", 400);
     }
 
-    const message =
-      rawMessage || "Analyze this image and explain what is shown clearly.";
+    const baseMessage =
+      rawMessage ||
+      (fileText
+        ? `Analyze the attached file (${fileName || "document"}) and summarize or help with its contents.`
+        : "Analyze this image and explain what is shown clearly.");
+    const message = fileText
+      ? `${baseMessage}\n\n[Attached File: ${fileName || "notes.txt"}]\n\`\`\`\n${fileText}\n\`\`\``
+      : baseMessage;
+    const displayUserContent = fileText
+      ? `📄 ${fileName || "file"} — ${baseMessage}`
+      : baseMessage;
 
     const supabase = createClient(url, publishableKey, {
       auth: { persistSession: false, autoRefreshToken: false },
@@ -233,7 +244,7 @@ export async function POST(request: NextRequest) {
             ...history,
             {
               role: "user",
-              content: message,
+              content: displayUserContent,
               ...(imageData ? { image: imageData } : {}),
             },
             { role: "assistant", content: finalAnswer },
@@ -265,7 +276,12 @@ export async function POST(request: NextRequest) {
               .from("conversations")
               .insert({
                 user_id: userId,
-                title: (parsedImage ? `🖼 ${message}` : message).slice(0, 70),
+                title: (parsedImage
+                  ? `🖼 ${baseMessage}`
+                  : fileText
+                    ? `📄 ${fileName || "file"}: ${baseMessage}`
+                    : baseMessage
+                ).slice(0, 70),
                 messages: newHistory,
               })
               .select("id")

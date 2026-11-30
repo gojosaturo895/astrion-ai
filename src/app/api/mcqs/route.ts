@@ -74,8 +74,10 @@ export async function POST(request: NextRequest) {
     const topic = String(body.topic || "").trim();
     const chatId = body.chatId ? String(body.chatId) : null;
     const imageData = typeof body.imageData === "string" ? body.imageData : "";
+    const fileText = typeof body.fileText === "string" ? body.fileText.slice(0, 20000) : "";
+    const fileName = typeof body.fileName === "string" ? body.fileName.slice(0, 120) : "";
 
-    if ((!topic && !imageData) || topic.length > 4000) {
+    if ((!topic && !imageData && !fileText) || topic.length > 4000) {
       return errorResponse("Topic must be 1–4000 characters.", 400);
     }
 
@@ -163,11 +165,22 @@ export async function POST(request: NextRequest) {
         : null;
     const contextImage = parsedImage ?? previousImage;
 
+    const difficultyMatch = topic.match(/\b(easy|beginner|medium|hard|difficult|advanced|tough|mdcat|ecat|neet|jee|upsc|exam)\b/i);
+    const difficultyLabel = difficultyMatch ? difficultyMatch[1].toUpperCase() : "SMART MIX";
+
+    const notesSection = fileText
+      ? `\n\nUse the following uploaded notes/document (${fileName || "notes.txt"}):\n"""\n${fileText}\n"""`
+      : "";
+
     const promptText = contextImage
-      ? `Create ${requestedCount} high-quality multiple choice questions based on this image${
+      ? `Create ${requestedCount} high-quality ${difficultyLabel} multiple choice questions based on this image${
           topic ? ` and request: "${topic}"` : ""
-        }. Do not repeat exact previous questions if earlier quizzes exist in history. Match the language requested by the user (English, Hindi, or Roman Urdu).`
-      : `Create ${requestedCount} high-quality multiple choice questions for: "${topic}". If the prompt refers to the ongoing conversation (e.g. "is par", "on this", "more mcqs"), base the quiz on our recent chat messages without repeating earlier questions. Match the language requested by the user (English, Hindi, or Roman Urdu).`;
+        }.${notesSection} Do not repeat exact previous questions if earlier quizzes exist in history. Match the language requested by the user (English, Hindi, or Roman Urdu).`
+      : fileText
+        ? `Create ${requestedCount} high-quality ${difficultyLabel} multiple choice questions from the attached notes${
+            topic ? ` with focus on: "${topic}"` : ""
+          }.${notesSection} Match the language requested by the user (English, Hindi, or Roman Urdu).`
+        : `Create ${requestedCount} high-quality ${difficultyLabel} multiple choice questions for: "${topic}". If the prompt refers to the ongoing conversation (e.g. "is par", "on this", "more mcqs"), base the quiz on our recent chat messages without repeating earlier questions. Match the language requested by the user (English, Hindi, or Roman Urdu).`;
 
     const parts: Array<
       { text: string } | { inlineData: { mimeType: string; data: string } }
@@ -278,7 +291,11 @@ export async function POST(request: NextRequest) {
       questions: sanitizedQuestions,
     };
 
-    const userDisplay = topic ? `[MCQs] ${topic}` : "[MCQs] From uploaded image";
+    const userDisplay = fileText
+      ? `[MCQs] 📄 ${fileName || "notes"}${topic ? ` — ${topic}` : ""}`
+      : topic
+        ? `[MCQs] ${topic}`
+        : "[MCQs] From uploaded image";
     const assistantSummary = `Live MCQs Test: ${quiz.title} (${quiz.questions.length} questions)`;
 
     const newHistory: Message[] = [

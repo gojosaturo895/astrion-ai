@@ -173,37 +173,129 @@ function renderInlineFormatting(text: string) {
   });
 }
 
+type AttachedDoc = {
+  name: string;
+  content: string;
+};
+
 function renderMarkdownText(block: string, keyPrefix: number) {
   const lines = block.split("\n");
-  return lines.map((line, lineIdx) => {
-    const key = `${keyPrefix}-${lineIdx}`;
+  const nodes: React.ReactNode[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Parse Markdown pipe tables.
+    if (
+      line.trim().startsWith("|") &&
+      i + 1 < lines.length &&
+      /^\s*\|?[\s:-]+\|/.test(lines[i + 1])
+    ) {
+      const parseRow = (rowLine: string) =>
+        rowLine
+          .trim()
+          .replace(/^\|/, "")
+          .replace(/\|$/, "")
+          .split("|")
+          .map((cell) => cell.trim());
+
+      const headers = parseRow(line);
+      i += 2; // Skip separator row.
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim().startsWith("|")) {
+        rows.push(parseRow(lines[i]));
+        i++;
+      }
+
+      nodes.push(
+        <div className="md-table-wrap" key={`${keyPrefix}-tbl-${i}`}>
+          <table className="md-table">
+            <thead>
+              <tr>
+                {headers.map((h, hIdx) => (
+                  <th key={hIdx}>{renderInlineFormatting(h)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, rIdx) => (
+                <tr key={rIdx}>
+                  {headers.map((_, cIdx) => (
+                    <td key={cIdx}>{renderInlineFormatting(row[cIdx] || "")}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+      continue;
+    }
+
+    const key = `${keyPrefix}-${i}`;
     const headingMatch = line.match(/^(#{1,3})\s+(.*)$/);
     if (headingMatch) {
       const level = headingMatch[1].length;
-      return (
+      nodes.push(
         <div className={`md-heading md-h${level}`} key={key}>
           {renderInlineFormatting(headingMatch[2])}
         </div>
       );
+      i++;
+      continue;
     }
+
+    const quoteMatch = line.match(/^>\s?(.*)$/);
+    if (quoteMatch) {
+      nodes.push(
+        <blockquote className="md-quote" key={key}>
+          {renderInlineFormatting(quoteMatch[1])}
+        </blockquote>
+      );
+      i++;
+      continue;
+    }
+
+    const numMatch = line.match(/^(\s*)(\d+)\.\s+(.*)$/);
+    if (numMatch) {
+      nodes.push(
+        <div className="md-list-item" key={key}>
+          <span className="md-num">{numMatch[2]}.</span>
+          <span>{renderInlineFormatting(numMatch[3])}</span>
+        </div>
+      );
+      i++;
+      continue;
+    }
+
     const bulletMatch = line.match(/^(\s*)[*-]\s+(.*)$/);
     if (bulletMatch) {
-      return (
+      nodes.push(
         <div className="md-list-item" key={key}>
           <span className="md-bullet">•</span>
           <span>{renderInlineFormatting(bulletMatch[2])}</span>
         </div>
       );
+      i++;
+      continue;
     }
+
     if (!line.trim()) {
-      return <div className="md-spacer" key={key} />;
+      nodes.push(<div className="md-spacer" key={key} />);
+      i++;
+      continue;
     }
-    return (
+
+    nodes.push(
       <div className="md-line" key={key}>
         {renderInlineFormatting(line)}
       </div>
     );
-  });
+    i++;
+  }
+
+  return nodes;
 }
 
 function FormattedMessage({ content }: { content: string }) {
@@ -274,6 +366,7 @@ function McqQuizCard({
 }) {
   const [answers, setAnswers] = useState<Record<number, number>>({});
   const [elapsed, setElapsed] = useState(0);
+  const [wrongOnly, setWrongOnly] = useState(false);
   const total = quiz.questions.length;
   const answeredCount = Object.keys(answers).length;
   const isComplete = total > 0 && answeredCount === total;
@@ -281,6 +374,7 @@ function McqQuizCard({
     (acc, q, idx) => (answers[idx] === q.correctIndex ? acc + 1 : acc),
     0
   );
+  const wrongCount = answeredCount - correctCount;
   const labels = ["A", "B", "C", "D"];
   const progressPct = total > 0 ? Math.round((answeredCount / total) * 100) : 0;
 
@@ -318,6 +412,9 @@ function McqQuizCard({
         {quiz.questions.map((q, qIdx) => {
           const picked = answers[qIdx];
           const hasPicked = picked !== undefined;
+          if (wrongOnly && (!hasPicked || picked === q.correctIndex)) {
+            return null;
+          }
           return (
             <div className="mcq-question-item" key={qIdx}>
               <div className="mcq-q-title">
@@ -378,6 +475,15 @@ function McqQuizCard({
           )}
         </span>
         <div className="mcq-footer-actions">
+          {wrongCount > 0 && (
+            <button
+              type="button"
+              className={`admin-mini-btn ${wrongOnly ? "active" : ""}`}
+              onClick={() => setWrongOnly((v) => !v)}
+            >
+              {wrongOnly ? "Show All" : `Review Wrong (${wrongCount})`}
+            </button>
+          )}
           {answeredCount > 0 && (
             <button
               type="button"
@@ -385,6 +491,7 @@ function McqQuizCard({
               onClick={() => {
                 setAnswers({});
                 setElapsed(0);
+                setWrongOnly(false);
               }}
             >
               ↻ Retake
@@ -410,18 +517,23 @@ function GeneratedImageCard({
   src,
   alt,
   index,
+  onZoom,
+  onRegenerate,
+  disabled,
 }: {
   src: string;
   alt: string;
   index: number;
+  onZoom: (url: string) => void;
+  onRegenerate?: () => void;
+  disabled?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
 
   if (failed) {
     return (
       <div className="image-fallback-note">
-        Image provider free limit reached right now. Add a free Cloudflare Workers
-        AI token in Vercel env vars for unlimited image generation.
+        Image provider busy right now. Try regenerating in a moment.
       </div>
     );
   }
@@ -431,18 +543,31 @@ function GeneratedImageCard({
       <img
         src={src}
         alt={alt}
-        className="generated-image"
+        className="generated-image clickable-image"
+        onClick={() => onZoom(src)}
         onError={() => setFailed(true)}
       />
-      <a
-        href={src}
-        download={`astrion-image-${index + 1}.png`}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="download-image-btn"
-      >
-        ↓ Download Image
-      </a>
+      <div className="image-card-actions">
+        <a
+          href={src}
+          download={`astrion-image-${index + 1}.png`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="download-image-btn"
+        >
+          ↓ Download Image
+        </a>
+        {onRegenerate && (
+          <button
+            type="button"
+            className="download-image-btn"
+            disabled={disabled}
+            onClick={onRegenerate}
+          >
+            ↻ Regenerate
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -461,6 +586,12 @@ export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
+  const [attachedDoc, setAttachedDoc] = useState<AttachedDoc | null>(null);
+  const [chatSearch, setChatSearch] = useState("");
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [copiedMsgIndex, setCopiedMsgIndex] = useState<number | null>(null);
+  const [speakingMsgIndex, setSpeakingMsgIndex] = useState<number | null>(null);
+  const [dragging, setDragging] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingKind, setLoadingKind] = useState<"chat" | "mcqs" | "image">(
     "chat"
@@ -471,8 +602,17 @@ export default function Home() {
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const submitFnRef = useRef<(overrideText?: string) => void>(() => {});
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 190)}px`;
+  }, [input]);
 
   // Load the current authentication session.
   useEffect(() => {
@@ -585,24 +725,29 @@ export default function Home() {
 
   // Logout.
   async function logout() {
+    abortRef.current?.abort();
     await supabase.auth.signOut();
     setChats([]);
     setMessages([]);
     setCurrentChat(null);
     setAttachedImage(null);
+    setAttachedDoc(null);
   }
 
   // Start new conversation.
   function newChat() {
+    abortRef.current?.abort();
     setCurrentChat(null);
     setMessages([]);
     setInput("");
     setAttachedImage(null);
+    setAttachedDoc(null);
     setSidebarOpen(false);
   }
 
   // Open saved conversation.
   async function openChat(id: string) {
+    abortRef.current?.abort();
     const { data, error } = await supabase
       .from("conversations")
       .select("id,messages")
@@ -617,6 +762,7 @@ export default function Home() {
     setCurrentChat(data.id);
     setMessages(data.messages || []);
     setAttachedImage(null);
+    setAttachedDoc(null);
     setSidebarOpen(false);
   }
 
@@ -643,17 +789,35 @@ export default function Home() {
     await loadChats();
   }
 
-  async function handleImagePicked(file?: File | null) {
+  async function handleFilePicked(file?: File | null) {
     if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      alert("Please choose an image file.");
+    if (file.type.startsWith("image/")) {
+      try {
+        const compressed = await compressImageFile(file);
+        setAttachedImage(compressed);
+      } catch (err) {
+        alert(err instanceof Error ? err.message : "Could not attach image.");
+      }
       return;
     }
+
+    const isTextLike =
+      file.type.startsWith("text/") ||
+      /\.(txt|md|csv|json|js|ts|tsx|jsx|py|html|css|sql|xml|yaml|yml)$/i.test(
+        file.name
+      );
+    if (!isTextLike) {
+      alert(
+        "Please attach an image or a text/notes/code file (.txt, .md, .csv, .json, .py, .js, etc.)."
+      );
+      return;
+    }
+
     try {
-      const compressed = await compressImageFile(file);
-      setAttachedImage(compressed);
-    } catch (err) {
-      alert(err instanceof Error ? err.message : "Could not attach image.");
+      const content = (await file.text()).slice(0, 20000);
+      setAttachedDoc({ name: file.name, content });
+    } catch {
+      alert("Could not read document file.");
     }
   }
 
@@ -672,24 +836,37 @@ export default function Home() {
   }
 
   // Generate an interactive Live MCQs Quiz via /api/mcqs.
-  async function generateMcqs(text?: string, imageOverride?: string | null) {
+  async function generateMcqs(
+    text?: string,
+    imageOverride?: string | null,
+    docOverride?: AttachedDoc | null
+  ) {
     const topic = (text ?? input).trim();
     const imgToSend = imageOverride !== undefined ? imageOverride : attachedImage;
-    if ((!topic && !imgToSend) || loading || !user) return;
+    const docToSend = docOverride !== undefined ? docOverride : attachedDoc;
+    if ((!topic && !imgToSend && !docToSend) || loading || !user) return;
 
     setInput("");
     setAttachedImage(null);
+    setAttachedDoc(null);
     setMessages((previous) => [
       ...previous,
       {
         role: "user",
-        content: topic ? `[MCQs] ${topic}` : "[MCQs] From uploaded image",
+        content: docToSend
+          ? `[MCQs] 📄 ${docToSend.name}${topic ? ` — ${topic}` : ""}`
+          : topic
+            ? `[MCQs] ${topic}`
+            : "[MCQs] From uploaded image",
         ...(imgToSend ? { image: imgToSend } : {}),
       },
     ]);
     setLoadingKind("mcqs");
     setLoading(true);
     setStreaming(false);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     try {
       const { data: sessionData, error: sessionError } =
@@ -705,10 +882,13 @@ export default function Home() {
           "Content-Type": "application/json",
           Authorization: `Bearer ${sessionData.session.access_token}`,
         },
+        signal: controller.signal,
         body: JSON.stringify({
           topic,
           chatId: currentChat,
           imageData: imgToSend,
+          fileText: docToSend?.content || "",
+          fileName: docToSend?.name || "",
         }),
       });
 
@@ -732,6 +912,9 @@ export default function Home() {
         `☑ ${(result.mcqs?.title || topic || "Live MCQs").slice(0, 65)}`
       );
     } catch (error: unknown) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        return;
+      }
       const msg =
         error instanceof Error ? error.message : "MCQs generation failed.";
       setMessages((previous) => [
@@ -742,6 +925,7 @@ export default function Home() {
         },
       ]);
     } finally {
+      abortRef.current = null;
       setLoading(false);
     }
   }
@@ -812,17 +996,24 @@ export default function Home() {
     }
   }
 
-  // Send prompt (and optional uploaded image) to /api/chat and stream response.
-  async function sendMessage(text?: string, imageOverride?: string | null) {
+  // Send prompt (and optional uploaded image/doc) to /api/chat and stream response.
+  async function sendMessage(
+    text?: string,
+    imageOverride?: string | null,
+    docOverride?: AttachedDoc | null
+  ) {
     const rawPrompt = (text ?? input).trim();
     const imgToSend = imageOverride !== undefined ? imageOverride : attachedImage;
-    if ((!rawPrompt && !imgToSend) || loading || !user) return;
+    const docToSend = docOverride !== undefined ? docOverride : attachedDoc;
+    if ((!rawPrompt && !imgToSend && !docToSend) || loading || !user) return;
 
-    const displayPrompt =
-      rawPrompt || "Analyze this image and explain what is shown clearly.";
+    const displayPrompt = docToSend
+      ? `📄 ${docToSend.name} — ${rawPrompt || "Analyze this file"}`
+      : rawPrompt || "Analyze this image and explain what is shown clearly.";
 
     setInput("");
     setAttachedImage(null);
+    setAttachedDoc(null);
     setMessages((previous) => [
       ...previous,
       {
@@ -836,6 +1027,8 @@ export default function Home() {
     setStreaming(false);
 
     let hasAssistantBubble = false;
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     try {
       const { data: sessionData, error: sessionError } =
@@ -851,9 +1044,12 @@ export default function Home() {
           "Content-Type": "application/json",
           Authorization: `Bearer ${sessionData.session.access_token}`,
         },
+        signal: controller.signal,
         body: JSON.stringify({
           message: rawPrompt,
           imageData: imgToSend,
+          fileText: docToSend?.content || "",
+          fileName: docToSend?.name || "",
           chatId: currentChat,
         }),
       });
@@ -929,6 +1125,9 @@ export default function Home() {
         }
       }
     } catch (error: unknown) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        return;
+      }
       const msg =
         error instanceof Error ? error.message : "AI request failed.";
       setMessages((previous) => {
@@ -955,31 +1154,80 @@ export default function Home() {
         ];
       });
     } finally {
+      abortRef.current = null;
       setLoading(false);
       setStreaming(false);
     }
   }
 
+  function stopGeneration() {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setLoading(false);
+    setStreaming(false);
+  }
+
+  function toggleSpeak(index: number, text: string) {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      alert("Text-to-speech is not supported in this browser.");
+      return;
+    }
+    window.speechSynthesis.cancel();
+    if (speakingMsgIndex === index) {
+      setSpeakingMsgIndex(null);
+      return;
+    }
+    const cleanText = text.replace(/```[\s\S]*?```/g, "Code block.").replace(/[*#`_>]/g, "");
+    const utter = new SpeechSynthesisUtterance(cleanText);
+    utter.onend = () => setSpeakingMsgIndex(null);
+    utter.onerror = () => setSpeakingMsgIndex(null);
+    setSpeakingMsgIndex(index);
+    window.speechSynthesis.speak(utter);
+  }
+
+  function regenerateFromMessage(assistantIndex: number) {
+    if (loading) return;
+    for (let i = assistantIndex - 1; i >= 0; i--) {
+      const prev = messages[i];
+      if (prev.role === "user") {
+        if (prev.content.startsWith("[MCQs] ")) {
+          void generateMcqs(prev.content.replace(/^\[MCQs\]\s*/, ""), prev.image ?? null, null);
+        } else if (prev.content.startsWith("[Image] ")) {
+          void generateImage(prev.content.replace(/^\[Image\]\s*/, ""));
+        } else {
+          void sendMessage(prev.content, prev.image ?? null, null);
+        }
+        return;
+      }
+    }
+  }
+
   function handleSubmit(overrideText?: string) {
     const prompt = (overrideText ?? input).trim();
-    if ((!prompt && !attachedImage) || loading || !user) return;
+    if ((!prompt && !attachedImage && !attachedDoc) || loading || !user) return;
 
     if (isMcqIntent(prompt)) {
-      void generateMcqs(prompt, attachedImage);
+      void generateMcqs(prompt, attachedImage, attachedDoc);
       return;
     }
 
-    if (!attachedImage && isImageIntent(prompt)) {
+    if (!attachedImage && !attachedDoc && isImageIntent(prompt)) {
       void generateImage(prompt);
       return;
     }
 
-    void sendMessage(prompt, attachedImage);
+    void sendMessage(prompt, attachedImage, attachedDoc);
   }
 
   useEffect(() => {
     submitFnRef.current = handleSubmit;
   });
+
+  const filteredChats = useMemo(() => {
+    const q = chatSearch.trim().toLowerCase();
+    if (!q) return chats;
+    return chats.filter((c) => c.title.toLowerCase().includes(q));
+  }, [chats, chatSearch]);
 
   function toggleVoiceInput() {
     if (listening) {
@@ -1101,24 +1349,45 @@ export default function Home() {
       className="chatgpt-composer"
       onSubmit={(e) => {
         e.preventDefault();
-        handleSubmit();
+        if (loading) {
+          stopGeneration();
+        } else {
+          handleSubmit();
+        }
       }}
     >
-      {attachedImage && (
-        <div className="attached-preview">
-          <img src={attachedImage} alt="Attached preview" />
-          <span>Image attached</span>
-          <button
-            type="button"
-            onClick={() => setAttachedImage(null)}
-            aria-label="Remove attached image"
-          >
-            ×
-          </button>
+      {(attachedImage || attachedDoc) && (
+        <div className="attached-chips">
+          {attachedImage && (
+            <div className="attached-preview">
+              <img src={attachedImage} alt="Attached preview" />
+              <span>Image attached</span>
+              <button
+                type="button"
+                onClick={() => setAttachedImage(null)}
+                aria-label="Remove attached image"
+              >
+                ×
+              </button>
+            </div>
+          )}
+          {attachedDoc && (
+            <div className="attached-preview">
+              <span>📄 {attachedDoc.name}</span>
+              <button
+                type="button"
+                onClick={() => setAttachedDoc(null)}
+                aria-label="Remove attached document"
+              >
+                ×
+              </button>
+            </div>
+          )}
         </div>
       )}
 
       <textarea
+        ref={textareaRef}
         value={input}
         onChange={(e) => setInput(e.target.value)}
         onPaste={(e) => {
@@ -1128,7 +1397,7 @@ export default function Home() {
             const file = imgItem.getAsFile();
             if (file) {
               e.preventDefault();
-              void handleImagePicked(file);
+              void handleFilePicked(file);
             }
           }
         }}
@@ -1153,8 +1422,8 @@ export default function Home() {
           className="chatgpt-icon-btn"
           onClick={() => fileInputRef.current?.click()}
           disabled={loading}
-          title="Attach image"
-          aria-label="Attach image"
+          title="Attach image or file (.txt, .md, code)"
+          aria-label="Attach image or file"
         >
           ＋
         </button>
@@ -1170,14 +1439,26 @@ export default function Home() {
           >
             {listening ? "●" : "🎙"}
           </button>
-          <button
-            type="submit"
-            className="chatgpt-send-btn"
-            disabled={loading || (!input.trim() && !attachedImage)}
-            aria-label="Send"
-          >
-            ↑
-          </button>
+          {loading ? (
+            <button
+              type="button"
+              className="chatgpt-send-btn stop"
+              onClick={stopGeneration}
+              title="Stop generating"
+              aria-label="Stop"
+            >
+              ■
+            </button>
+          ) : (
+            <button
+              type="submit"
+              className="chatgpt-send-btn"
+              disabled={!input.trim() && !attachedImage && !attachedDoc}
+              aria-label="Send"
+            >
+              ↑
+            </button>
+          )}
         </div>
       </div>
     </form>
@@ -1194,6 +1475,37 @@ export default function Home() {
         />
       )}
 
+      {lightboxUrl && (
+        <div
+          className="lightbox-overlay"
+          onClick={() => setLightboxUrl(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="lightbox-content" onClick={(e) => e.stopPropagation()}>
+            <img src={lightboxUrl} alt="Full preview" />
+            <div className="lightbox-actions">
+              <a
+                href={lightboxUrl}
+                download="astrion-image.png"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="download-image-btn"
+              >
+                ↓ Download
+              </a>
+              <button
+                type="button"
+                className="download-image-btn"
+                onClick={() => setLightboxUrl(null)}
+              >
+                × Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
         <div className="brand">
           <span>✦</span> ASTRION
@@ -1203,10 +1515,18 @@ export default function Home() {
           ＋ New chat
         </button>
 
+        <input
+          type="search"
+          className="sidebar-search"
+          placeholder="Search chats..."
+          value={chatSearch}
+          onChange={(e) => setChatSearch(e.target.value)}
+        />
+
         <div className="history-label">YOUR CHATS</div>
 
         <div className="chat-list">
-          {chats.map((chat) => (
+          {filteredChats.map((chat) => (
             <div
               className={`chat-row ${
                 currentChat === chat.id ? "selected" : ""
@@ -1241,7 +1561,24 @@ export default function Home() {
         </div>
       </aside>
 
-      <section className="main-panel">
+      <section
+        className={`main-panel ${dragging ? "drag-active" : ""}`}
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!dragging) setDragging(true);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+            setDragging(false);
+          }
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          const file = e.dataTransfer?.files?.[0];
+          if (file) void handleFilePicked(file);
+        }}
+      >
         <header className="topbar">
           <button
             className="menu-button"
@@ -1260,11 +1597,11 @@ export default function Home() {
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/*"
+          accept="image/*,.txt,.md,.csv,.json,.js,.ts,.tsx,.jsx,.py,.html,.css,.sql"
           hidden
           onChange={(e) => {
             const file = e.target.files?.[0];
-            void handleImagePicked(file);
+            void handleFilePicked(file);
             e.target.value = "";
           }}
         />
@@ -1292,7 +1629,8 @@ export default function Home() {
                       <img
                         src={message.image}
                         alt="Uploaded by user"
-                        className="uploaded-chat-image"
+                        className="uploaded-chat-image clickable-image"
+                        onClick={() => setLightboxUrl(message.image || null)}
                       />
                     )}
                     <div className="message-bubble">
@@ -1307,6 +1645,7 @@ export default function Home() {
                             `Create 5 more unique non-repeating MCQs on: ${
                               message.mcqs?.title || "the same topic"
                             }`,
+                            null,
                             null
                           )
                         }
@@ -1317,8 +1656,42 @@ export default function Home() {
                         src={message.image}
                         alt={message.content || "Generated by ASTRION AI"}
                         index={index}
+                        disabled={loading}
+                        onZoom={(url) => setLightboxUrl(url)}
+                        onRegenerate={() => regenerateFromMessage(index)}
                       />
                     )}
+                    {message.role === "assistant" &&
+                      !(streaming && index === messages.length - 1) && (
+                        <div className="msg-actions">
+                          <button
+                            type="button"
+                            className="msg-action-btn"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(message.content);
+                              setCopiedMsgIndex(index);
+                              setTimeout(() => setCopiedMsgIndex(null), 1500);
+                            }}
+                          >
+                            {copiedMsgIndex === index ? "✓ Copied" : "Copy"}
+                          </button>
+                          <button
+                            type="button"
+                            className="msg-action-btn"
+                            onClick={() => toggleSpeak(index, message.content)}
+                          >
+                            {speakingMsgIndex === index ? "⏹ Stop" : "🔊 Listen"}
+                          </button>
+                          <button
+                            type="button"
+                            className="msg-action-btn"
+                            disabled={loading}
+                            onClick={() => regenerateFromMessage(index)}
+                          >
+                            ↻ Regenerate
+                          </button>
+                        </div>
+                      )}
                   </div>
                 </article>
               ))}
