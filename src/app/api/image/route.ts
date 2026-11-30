@@ -46,12 +46,29 @@ function errorResponse(message: string, status: number) {
 }
 
 async function enhanceImagePrompt(rawPrompt: string, geminiKey: string) {
-  const cleaned = rawPrompt
-    .replace(/^(please\s+)?(make|create|generate|draw|paint|sketch|design|show|render|banao|bana\s+do|dikhao)\s+(me\s+)?(a|an|the)?\s*/i, "")
-    .replace(/^(image|picture|pic|photo|wallpaper|artwork|drawing|tasveer)\s+(of\s+)?/i, "")
-    .trim() || rawPrompt;
+  const cleaned =
+    rawPrompt
+      .replace(
+        /^(please\s+)?(make|create|generate|draw|paint|sketch|design|show|render|banao|bana\s+do|dikhao)\s+(me\s+)?(a|an|the)?\s*/i,
+        ""
+      )
+      .replace(/^(image|picture|pic|photo|wallpaper|artwork|drawing|tasveer)\s+(of\s+)?/i, "")
+      .trim() || rawPrompt;
 
-  if (!geminiKey) return cleaned;
+  const wantsFullBody = /\b(full|full\s*body|head\s*to\s*toe|standing)\b/i.test(
+    rawPrompt
+  );
+  const framingHint = wantsFullBody
+    ? "Full-body head-to-toe wide shot cleanly framed with generous space above head and below feet"
+    : "Waist-up medium anime/cinematic shot cleanly framed with full head, hair, shoulders, hands, and torso visible with headroom";
+
+  const gojoFallback = `${framingHint} of Satoru Gojo from Jujutsu Kaisen, full spiky silver-white hair, confident smirk, bare face with no mask, wearing black round sunglasses slightly lowered on nose showing glowing sky-blue Six Eyes with white eyelashes, dark high-collar Jujutsu uniform with gold button, raised hand holding swirling glowing purple Hollow Purple orb, dark shrine background, modern 2D MAPPA anime key visual, sharp clean lineart, vibrant purple and cyan lighting`;
+
+  const isGojo = /\bgojo\b/i.test(rawPrompt);
+
+  if (!geminiKey) {
+    return isGojo ? gojoFallback : `${framingHint} of ${cleaned}`;
+  }
 
   try {
     const ai = new GoogleGenAI({ apiKey: geminiKey });
@@ -59,12 +76,12 @@ async function enhanceImagePrompt(rawPrompt: string, geminiKey: string) {
     const result = await Promise.race([
       ai.models.generateContent({
         model,
-        contents: rawPrompt,
+        contents: `User request: "${rawPrompt}"\nFraming requirement: ${framingHint}`,
         config: {
           systemInstruction:
-            "Turn the user's request into one vivid, ultra-crisp English image-generation prompt (max 55 words). Keep the exact character or subject intact. If it is an anime character (like Gojo, Naruto, Goku), describe crisp modern 2D anime key-visual illustration with clean sharp lineart, studio MAPPA cel shading, vibrant glowing eyes/aura, and dramatic rim lighting (never 3D CGI). For real-world subjects, describe photorealistic DSLR lighting and razor-sharp detail. Output ONLY the prompt text with no quotes.",
-          temperature: 0.6,
-          maxOutputTokens: 140,
+            "Turn the user's request into one vivid, ultra-crisp English text-to-image prompt (max 65 words). CRITICAL RULES:\n1. Follow the requested framing strictly (full-body head-to-toe if user says full/standing, otherwise waist-up/three-quarter medium shot with generous headroom — NEVER a tight cropped face close-up unless user explicitly asks for face close-up).\n2. Keep exact character likeness. For Satoru Gojo (Jujutsu Kaisen): spiky silver-white hair, bare face with NO blindfold or domino eye mask, wearing black round sunglasses slightly lowered on nose revealing glowing neon sky-blue Six Eyes with white eyelashes, dark high-collar Jujutsu uniform with gold button, raised hand holding glowing purple Hollow Purple energy orb, dramatic dark shrine background.\n3. For anime subjects use: modern 2D MAPPA anime key visual illustration, crisp clean lineart, studio cel shading, vibrant glow (NEVER 3D CGI). For real subjects use: photorealistic DSLR lighting and sharp detail.\n4. Output ONLY the prompt text with no quotes.",
+          temperature: 0.45,
+          maxOutputTokens: 160,
         },
       }),
       new Promise<never>((_, reject) =>
@@ -73,10 +90,22 @@ async function enhanceImagePrompt(rawPrompt: string, geminiKey: string) {
     ]);
 
     const enhanced = result.text?.trim().replace(/^["']|["']$/g, "");
-    return enhanced || cleaned;
+    if (!enhanced) {
+      return isGojo ? gojoFallback : `${framingHint} of ${cleaned}`;
+    }
+    if (
+      isGojo &&
+      !/\b(blindfold|mask)\b/i.test(rawPrompt) &&
+      /\b(wearing|wears|with)\s+(a\s+)?(black\s+)?(cloth\s+)?(blindfold|mask)\b/i.test(
+        enhanced
+      )
+    ) {
+      return gojoFallback;
+    }
+    return enhanced;
   } catch (err) {
     console.warn("Prompt enhancer fallback to cleaned prompt:", err);
-    return cleaned;
+    return isGojo ? gojoFallback : `${framingHint} of ${cleaned}`;
   }
 }
 
