@@ -5,10 +5,11 @@ import { GoogleGenAI } from "@google/genai";
 type Message = {
   role: "user" | "assistant";
   content: string;
+  image?: string;
 };
 
 const SYSTEM_INSTRUCTION =
-  "You are ASTRION AI, an ultra-capable, creative, and friendly AI assistant. Respond in the same language or style as the user (English, Hindi, or Roman Urdu). Answer accurately and concisely. Format programming code using Markdown code blocks. When the user asks to create viral YouTube/Shorts/Reels/AI videos (such as Sheru Bhai style or anime/comedy edits), provide a complete production-ready pack: (1) a 3-second scroll-stopping hook, (2) a scene-by-scene storyboard with ready-to-paste AI image/video prompts, (3) punchy voiceover/dialogue script, and (4) viral title, caption, and hashtags.";
+  "You are ASTRION AI, an ultra-capable, creative, and friendly AI assistant. Respond in the same language or style as the user (English, Hindi, or Roman Urdu). Answer accurately and concisely. Format programming code using Markdown code blocks.\n\nWhen the user sends an image, analyze it carefully (solve questions/MCQs, explain diagrams, read text, or describe scenes accurately).\n\nWhen the user asks for an AI video prompt for Google Flow, Veo, Gemini, YouTube Shorts, or Reels (such as Sheru Bhai style or anime/cinematic edits), provide a complete production-ready pack:\n1. **3-Second Hook & Viral Concept**\n2. **Google Flow / Veo Ready Prompts**: Put each scene (Scene 1, Scene 2, Scene 3, Scene 4) in its own clean ```text``` code block so the user can 1-click copy and paste directly into Google Flow. Include consistent character details, camera movement (dolly-in, tracking, orbit), lighting, environment, motion cues, and aspect ratio (9:16 for Shorts/Reels or 16:9 for YouTube).\n3. **Voiceover / Dialogue & SFX Cues**\n4. **Viral Title, Caption & Hashtags**";
 
 let cachedClient: { apiKey: string; ai: GoogleGenAI } | null = null;
 
@@ -21,6 +22,20 @@ function getAiClient(apiKey: string) {
 
 function errorResponse(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
+}
+
+function parseDataUrl(dataUrl: string) {
+  const match = dataUrl.match(
+    /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i
+  );
+  if (!match) return null;
+  return {
+    mimeType:
+      match[1].toLowerCase() === "image/jpg"
+        ? "image/jpeg"
+        : match[1].toLowerCase(),
+    data: match[2],
+  };
 }
 
 export async function POST(request: NextRequest) {
@@ -49,16 +64,29 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const message = String(body.message || "").trim();
+    const rawMessage = String(body.message || "").trim();
+    const imageData = typeof body.imageData === "string" ? body.imageData : "";
     const chatId = body.chatId ? String(body.chatId) : null;
 
-    if (!message || message.length > 12000) {
+    if ((!rawMessage && !imageData) || rawMessage.length > 12000) {
       return errorResponse("Message must be 1–12000 characters.", 400);
+    }
+
+    if (imageData && imageData.length > 5_500_000) {
+      return errorResponse("Attached image is too large (max ~4 MB).", 400);
+    }
+
+    const parsedImage = imageData ? parseDataUrl(imageData) : null;
+    if (imageData && !parsedImage) {
+      return errorResponse("Unsupported image format.", 400);
     }
 
     if (chatId && !/^[0-9a-f-]{36}$/i.test(chatId)) {
       return errorResponse("Invalid conversation ID.", 400);
     }
+
+    const message =
+      rawMessage || "Analyze this image and explain what is shown clearly.";
 
     const supabase = createClient(url, publishableKey, {
       auth: { persistSession: false, autoRefreshToken: false },
@@ -66,7 +94,8 @@ export async function POST(request: NextRequest) {
     });
 
     // Verify the actual user with Supabase Auth.
-    const { data: authData, error: authError } = await supabase.auth.getUser(token);
+    const { data: authData, error: authError } =
+      await supabase.auth.getUser(token);
     if (authError || !authData.user) {
       return errorResponse("Invalid or expired session.", 401);
     }
@@ -125,12 +154,20 @@ export async function POST(request: NextRequest) {
 
     // Keep a limited amount of recent context.
     const recentHistory = history.slice(-20);
+    const currentParts: Array<
+      { text: string } | { inlineData: { mimeType: string; data: string } }
+    > = [];
+    if (parsedImage) {
+      currentParts.push({ inlineData: parsedImage });
+    }
+    currentParts.push({ text: message });
+
     const contents = [
       ...recentHistory.map((item) => ({
         role: item.role === "assistant" ? "model" : "user",
         parts: [{ text: item.content }],
       })),
-      { role: "user" as const, parts: [{ text: message }] },
+      { role: "user" as const, parts: currentParts },
     ];
 
     const ai = getAiClient(apiKey);
@@ -194,7 +231,11 @@ export async function POST(request: NextRequest) {
 
           const newHistory: Message[] = [
             ...history,
-            { role: "user", content: message },
+            {
+              role: "user",
+              content: message,
+              ...(imageData ? { image: imageData } : {}),
+            },
             { role: "assistant", content: finalAnswer },
           ];
 
@@ -224,7 +265,7 @@ export async function POST(request: NextRequest) {
               .from("conversations")
               .insert({
                 user_id: userId,
-                title: message.slice(0, 70),
+                title: (parsedImage ? `🖼 ${message}` : message).slice(0, 70),
                 messages: newHistory,
               })
               .select("id")

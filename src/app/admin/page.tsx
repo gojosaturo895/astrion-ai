@@ -404,7 +404,7 @@ export default function AdminPage() {
                         {m.image && (
                           <img
                             src={m.image}
-                            alt={m.content || "Generated image"}
+                            alt={m.content || "Shared image"}
                             className="generated-image"
                             style={{ marginTop: 10, maxWidth: 300 }}
                           />

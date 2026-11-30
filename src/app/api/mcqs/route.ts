@@ -1,0 +1,305 @@
+import { NextRequest, NextResponse } from "next/server";
+import { createClient } from "@supabase/supabase-js";
+import { GoogleGenAI, Type } from "@google/genai";
+
+type McqQuestion = {
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+};
+
+type McqQuiz = {
+  title: string;
+  questions: McqQuestion[];
+};
+
+type Message = {
+  role: "user" | "assistant";
+  content: string;
+  image?: string;
+  mcqs?: McqQuiz;
+};
+
+let cachedClient: { apiKey: string; ai: GoogleGenAI } | null = null;
+
+function getAiClient(apiKey: string) {
+  if (!cachedClient || cachedClient.apiKey !== apiKey) {
+    cachedClient = { apiKey, ai: new GoogleGenAI({ apiKey }) };
+  }
+  return cachedClient.ai;
+}
+
+function errorResponse(message: string, status: number) {
+  return NextResponse.json({ error: message }, { status });
+}
+
+function parseDataUrl(dataUrl: string) {
+  const match = dataUrl.match(
+    /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i
+  );
+  if (!match) return null;
+  return {
+    mimeType: match[1].toLowerCase() === "image/jpg" ? "image/jpeg" : match[1].toLowerCase(),
+    data: match[2],
+  };
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const apiKey = process.env.GEMINI_API_KEY;
+    const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+
+    if (!apiKey) {
+      return errorResponse("GEMINI_API_KEY is missing.", 500);
+    }
+
+    const authorization = request.headers.get("authorization");
+    const token = authorization?.startsWith("Bearer ")
+      ? authorization.slice(7)
+      : "";
+
+    if (!token) {
+      return errorResponse("Please sign in first.", 401);
+    }
+
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+
+    if (!url || !publishableKey) {
+      return errorResponse("Database configuration is missing.", 500);
+    }
+
+    const body = await request.json();
+    const topic = String(body.topic || "").trim();
+    const chatId = body.chatId ? String(body.chatId) : null;
+    const imageData = typeof body.imageData === "string" ? body.imageData : "";
+
+    if ((!topic && !imageData) || topic.length > 4000) {
+      return errorResponse("Topic must be 1–4000 characters.", 400);
+    }
+
+    if (imageData && imageData.length > 5_500_000) {
+      return errorResponse("Attached image is too large (max ~4 MB).", 400);
+    }
+
+    const parsedImage = imageData ? parseDataUrl(imageData) : null;
+    if (imageData && !parsedImage) {
+      return errorResponse("Unsupported image format.", 400);
+    }
+
+    if (chatId && !/^[0-9a-f-]{36}$/i.test(chatId)) {
+      return errorResponse("Invalid conversation ID.", 400);
+    }
+
+    const supabase = createClient(url, publishableKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: { headers: { Authorization: `Bearer ${token}` } },
+    });
+
+    const { data: authData, error: authError } =
+      await supabase.auth.getUser(token);
+    if (authError || !authData.user) {
+      return errorResponse("Invalid or expired session.", 401);
+    }
+
+    const quotaPromise = supabase.rpc("consume_ai_request");
+    const conversationPromise = chatId
+      ? supabase
+          .from("conversations")
+          .select("id, messages")
+          .eq("id", chatId)
+          .eq("user_id", authData.user.id)
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null });
+
+    const [
+      { data: allowed, error: quotaError },
+      { data: conversation, error: conversationError },
+    ] = await Promise.all([quotaPromise, conversationPromise]);
+
+    if (quotaError) {
+      console.error("MCQs rate limit RPC error:", quotaError);
+      return errorResponse("Usage protection is unavailable.", 503);
+    }
+
+    if (!allowed) {
+      return errorResponse(
+        "You've reached 10 AI requests per minute. Please wait.",
+        429
+      );
+    }
+
+    if (conversationError) {
+      console.error(conversationError);
+      return errorResponse("Could not load conversation.", 500);
+    }
+
+    if (chatId && !conversation) {
+      return errorResponse("Conversation not found.", 404);
+    }
+
+    const history: Message[] =
+      conversation && Array.isArray(conversation.messages)
+        ? conversation.messages
+        : [];
+
+    if (history.length >= 100) {
+      return errorResponse("Conversation limit reached.", 400);
+    }
+
+    const countMatch = topic.match(/\b(\d{1,2})\s*(?:mcqs?|questions?|q)\b/i);
+    const requestedCount = countMatch
+      ? Math.min(15, Math.max(3, Number(countMatch[1])))
+      : 5;
+
+    const promptText = parsedImage
+      ? `Create ${requestedCount} high-quality multiple choice questions based on this image${
+          topic ? ` and instruction: "${topic}"` : ""
+        }. Match the language requested by the user (default English).`
+      : `Create ${requestedCount} high-quality multiple choice questions for: "${topic}". Match the language requested by the user (English, Hindi, or Roman Urdu).`;
+
+    const parts: Array<
+      { text: string } | { inlineData: { mimeType: string; data: string } }
+    > = [];
+    if (parsedImage) {
+      parts.push({ inlineData: parsedImage });
+    }
+    parts.push({ text: promptText });
+
+    const ai = getAiClient(apiKey);
+    const result = await ai.models.generateContent({
+      model,
+      contents: [{ role: "user", parts }],
+      config: {
+        systemInstruction:
+          "You are ASTRION AI Quiz Master. Generate accurate, clear multiple choice questions with exactly 4 distinct options per question, one unambiguously correct answer index (0-3), and a concise helpful explanation.",
+        temperature: 0.5,
+        maxOutputTokens: 3000,
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            questions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  question: { type: Type.STRING },
+                  options: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  correctIndex: { type: Type.INTEGER },
+                  explanation: { type: Type.STRING },
+                },
+                required: [
+                  "question",
+                  "options",
+                  "correctIndex",
+                  "explanation",
+                ],
+              },
+            },
+          },
+          required: ["title", "questions"],
+        },
+      },
+    });
+
+    const rawJson = result.text?.trim();
+    if (!rawJson) {
+      return errorResponse("Could not generate MCQs.", 502);
+    }
+
+    const parsed = JSON.parse(rawJson) as McqQuiz;
+    const sanitizedQuestions = (parsed.questions || [])
+      .filter((q) => q.question && Array.isArray(q.options) && q.options.length >= 2)
+      .map((q) => {
+        const opts = q.options.slice(0, 4);
+        while (opts.length < 4) opts.push("None of the above");
+        const safeIdx =
+          typeof q.correctIndex === "number" &&
+          q.correctIndex >= 0 &&
+          q.correctIndex < opts.length
+            ? q.correctIndex
+            : 0;
+        return {
+          question: String(q.question).trim(),
+          options: opts.map((o) => String(o).trim()),
+          correctIndex: safeIdx,
+          explanation: String(q.explanation || "").trim(),
+        };
+      });
+
+    if (sanitizedQuestions.length === 0) {
+      return errorResponse("No valid MCQs were generated.", 502);
+    }
+
+    const quiz: McqQuiz = {
+      title: String(parsed.title || topic || "Live MCQs Test").trim(),
+      questions: sanitizedQuestions,
+    };
+
+    const userDisplay = topic ? `[MCQs] ${topic}` : "[MCQs] From uploaded image";
+    const assistantSummary = `Live MCQs Test: ${quiz.title} (${quiz.questions.length} questions)`;
+
+    const newHistory: Message[] = [
+      ...history,
+      {
+        role: "user",
+        content: userDisplay,
+        ...(imageData ? { image: imageData } : {}),
+      },
+      { role: "assistant", content: assistantSummary, mcqs: quiz },
+    ];
+
+    let savedChatId = chatId;
+    if (savedChatId) {
+      const { error } = await supabase
+        .from("conversations")
+        .update({
+          messages: newHistory,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", savedChatId)
+        .eq("user_id", authData.user.id);
+
+      if (error) {
+        console.error(error);
+        return errorResponse("Could not save MCQs test.", 500);
+      }
+    } else {
+      const { data, error } = await supabase
+        .from("conversations")
+        .insert({
+          user_id: authData.user.id,
+          title: `☑ ${quiz.title.slice(0, 65)}`,
+          messages: newHistory,
+        })
+        .select("id")
+        .single();
+
+      if (error || !data) {
+        console.error(error);
+        return errorResponse("Could not create conversation.", 500);
+      }
+
+      savedChatId = data.id;
+    }
+
+    return NextResponse.json({
+      success: true,
+      chatId: savedChatId,
+      mcqs: quiz,
+      summary: assistantSummary,
+    });
+  } catch (error) {
+    console.error("ASTRION MCQs error:", error);
+    return errorResponse(
+      "Could not generate MCQs right now. Please try again.",
+      500
+    );
+  }
+}

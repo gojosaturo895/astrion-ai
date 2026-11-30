@@ -391,7 +391,21 @@ export async function POST(request: NextRequest) {
     }
 
     if (!generated) {
-      generated = await generateWithPollinations(visualPrompt, aspectRatio);
+      try {
+        generated = await generateWithPollinations(visualPrompt, aspectRatio);
+      } catch (freeErr) {
+        console.warn("Server Pollinations fallback failed, returning browser URL:", freeErr);
+        const dims = ASPECT_DIMENSIONS[aspectRatio];
+        const seed = Math.floor(Math.random() * 1_000_000);
+        const directUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+          visualPrompt
+        )}?width=${dims.width}&height=${dims.height}&nologo=true&seed=${seed}`;
+        generated = {
+          image: directUrl,
+          caption: `Generated image for: ${prompt}`,
+          provider: "pollinations:browser",
+        };
+      }
     }
 
     const displayCaption = `Generated image for: ${prompt}`;

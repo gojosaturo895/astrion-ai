@@ -1,14 +1,34 @@
 "use client";
 /* eslint-disable @next/next/no-img-element */
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
+
+type McqQuestion = {
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+};
+
+type McqQuiz = {
+  title: string;
+  questions: McqQuestion[];
+};
 
 type Message = {
   role: "user" | "assistant";
   content: string;
   image?: string;
+  mcqs?: McqQuiz;
 };
 
 type Chat = {
@@ -22,13 +42,24 @@ const ASPECT_RATIOS = ["1:1", "16:9", "9:16", "4:3", "3:4"] as const;
 type AspectRatio = (typeof ASPECT_RATIOS)[number];
 
 const NON_IMAGE_NOUNS =
-  /\b(video|videos|youtube|short|shorts|reel|reels|script|story|stories|code|coding|app|website|site|webpage|page|component|program|function|api|sql|database|javascript|typescript|python|html|css|react|nextjs|java|calculator|plan|schedule|list|ideas|idea|poem|essay|email|letter|resume|joke|comedy|song|lyrics|summary|table|chart|note|notes|game|bot|project|tutorial|guide|explain|difference|how|why|what|when|who|laugh|smile|sense|sure)\b/i;
+  /\b(mcq|mcqs|quiz|test|exam|video|videos|youtube|short|shorts|reel|reels|flow|veo|prompt|prompts|script|story|stories|code|coding|app|website|site|webpage|page|component|program|function|api|sql|database|javascript|typescript|python|html|css|react|nextjs|java|calculator|plan|schedule|list|ideas|idea|poem|essay|email|letter|resume|joke|comedy|song|lyrics|summary|table|chart|note|notes|game|bot|project|tutorial|guide|explain|difference|how|why|what|when|who|laugh|smile|sense|sure)\b/i;
 
 const EXPLICIT_IMAGE_WORDS =
   /\b(image|images|img|picture|pictures|pic|pics|photo|photos|wallpaper|wallpapers|poster|avatar|portrait|logo|illustration|artwork|sketch|painting|thumbnail|tasveer)\b/i;
 
 const VISUAL_ACTION_START =
   /^(please\s+)?(make|draw|paint|sketch|generate|create|design|show|render|banao|bana\s+do|dikhao)\b/i;
+
+function isMcqIntent(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (/^(what is|explain|define)\s+(an?\s+)?mcqs?\b/i.test(trimmed)) {
+    return false;
+  }
+  return /\b(mcqs?|quiz|multiple\s+choice|mock\s+test|practice\s+test)\b/i.test(
+    trimmed
+  );
+}
 
 function isImageIntent(text: string): boolean {
   const trimmed = text.trim();
@@ -43,6 +74,36 @@ function isImageIntent(text: string): boolean {
     return true;
   }
   return VISUAL_ACTION_START.test(trimmed);
+}
+
+async function compressImageFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read image file."));
+    reader.onload = () => {
+      const dataUrl = String(reader.result || "");
+      const img = new Image();
+      img.onerror = () => reject(new Error("Invalid image file."));
+      img.onload = () => {
+        const maxSide = 1024;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL("image/jpeg", 0.84));
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 function renderInlineFormatting(text: string) {
@@ -69,7 +130,11 @@ function FormattedMessage({ content }: { content: string }) {
   return (
     <div className="message-content">
       {blocks.map((block, index) => {
-        if (block.startsWith("```") && block.endsWith("```") && block.length >= 6) {
+        if (
+          block.startsWith("```") &&
+          block.endsWith("```") &&
+          block.length >= 6
+        ) {
           const inner = block.slice(3, -3);
           const firstNewline = inner.indexOf("\n");
           const lang =
@@ -109,6 +174,133 @@ function FormattedMessage({ content }: { content: string }) {
   );
 }
 
+function McqQuizCard({ quiz }: { quiz: McqQuiz }) {
+  const [answers, setAnswers] = useState<Record<number, number>>({});
+  const total = quiz.questions.length;
+  const answeredCount = Object.keys(answers).length;
+  const correctCount = quiz.questions.reduce(
+    (acc, q, idx) => (answers[idx] === q.correctIndex ? acc + 1 : acc),
+    0
+  );
+  const labels = ["A", "B", "C", "D"];
+
+  return (
+    <div className="mcq-card">
+      <div className="mcq-header">
+        <div>
+          <span className="mcq-tag">LIVE MCQS TEST</span>
+          <h3>{quiz.title}</h3>
+        </div>
+        <div className="mcq-score">
+          Score: <strong>{correctCount}</strong> / {total}
+        </div>
+      </div>
+
+      <div className="mcq-questions">
+        {quiz.questions.map((q, qIdx) => {
+          const picked = answers[qIdx];
+          const hasPicked = picked !== undefined;
+          return (
+            <div className="mcq-question-item" key={qIdx}>
+              <div className="mcq-q-title">
+                <span>Q{qIdx + 1}.</span> {q.question}
+              </div>
+              <div className="mcq-options">
+                {q.options.map((opt, oIdx) => {
+                  let cls = "mcq-option";
+                  if (hasPicked) {
+                    if (oIdx === q.correctIndex) cls += " correct";
+                    else if (oIdx === picked) cls += " wrong";
+                  }
+                  return (
+                    <button
+                      key={oIdx}
+                      type="button"
+                      className={cls}
+                      disabled={hasPicked}
+                      onClick={() =>
+                        setAnswers((prev) => ({ ...prev, [qIdx]: oIdx }))
+                      }
+                    >
+                      <span className="mcq-opt-key">{labels[oIdx] || oIdx + 1}</span>
+                      <span>{opt}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {hasPicked && q.explanation && (
+                <div className="mcq-explanation">
+                  <strong>
+                    {picked === q.correctIndex ? "✓ Correct:" : "✕ Explanation:"}
+                  </strong>{" "}
+                  {q.explanation}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {answeredCount === total && total > 0 && (
+        <div className="mcq-footer">
+          <span>
+            Final Result: <strong>{correctCount}/{total}</strong> (
+            {Math.round((correctCount / total) * 100)}%)
+          </span>
+          <button
+            type="button"
+            className="admin-mini-btn"
+            onClick={() => setAnswers({})}
+          >
+            ↻ Retake Test
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function GeneratedImageCard({
+  src,
+  alt,
+  index,
+}: {
+  src: string;
+  alt: string;
+  index: number;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  if (failed) {
+    return (
+      <div className="image-fallback-note">
+        Image provider free limit reached right now. Add a free Cloudflare Workers
+        AI token in Vercel env vars for unlimited image generation.
+      </div>
+    );
+  }
+
+  return (
+    <div className="generated-image-wrap">
+      <img
+        src={src}
+        alt={alt}
+        className="generated-image"
+        onError={() => setFailed(true)}
+      />
+      <a
+        href={src}
+        download={`astrion-image-${index + 1}.png`}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="download-image-btn"
+      >
+        ↓ Download Image
+      </a>
+    </div>
+  );
+}
+
 export default function Home() {
   const supabase = useMemo(() => createClient(), []);
   const [user, setUser] = useState<User | null>(null);
@@ -122,14 +314,18 @@ export default function Home() {
   const [currentChat, setCurrentChat] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
-  const [mode, setMode] = useState<"auto" | "chat" | "image">("auto");
+  const [attachedImage, setAttachedImage] = useState<string | null>(null);
+  const [mode, setMode] = useState<"auto" | "chat" | "mcqs" | "image">("auto");
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>("1:1");
   const [loading, setLoading] = useState(false);
-  const [loadingKind, setLoadingKind] = useState<"chat" | "image">("chat");
+  const [loadingKind, setLoadingKind] = useState<"chat" | "mcqs" | "image">(
+    "chat"
+  );
   const [streaming, setStreaming] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const bottomRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Load the current authentication session.
   useEffect(() => {
@@ -246,6 +442,7 @@ export default function Home() {
     setChats([]);
     setMessages([]);
     setCurrentChat(null);
+    setAttachedImage(null);
   }
 
   // Start new conversation.
@@ -253,6 +450,7 @@ export default function Home() {
     setCurrentChat(null);
     setMessages([]);
     setInput("");
+    setAttachedImage(null);
     setSidebarOpen(false);
   }
 
@@ -271,6 +469,7 @@ export default function Home() {
 
     setCurrentChat(data.id);
     setMessages(data.messages || []);
+    setAttachedImage(null);
     setSidebarOpen(false);
   }
 
@@ -295,6 +494,112 @@ export default function Home() {
     }
 
     await loadChats();
+  }
+
+  async function handleImagePicked(file?: File | null) {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      alert("Please choose an image file.");
+      return;
+    }
+    try {
+      const compressed = await compressImageFile(file);
+      setAttachedImage(compressed);
+      if (mode === "image") {
+        setMode("auto");
+      }
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Could not attach image.");
+    }
+  }
+
+  function updateSidebarOptimistic(savedId: string, title: string) {
+    setChats((previous) => {
+      const existing = previous.find((c) => c.id === savedId);
+      const now = new Date().toISOString();
+      if (existing) {
+        return [
+          { ...existing, updated_at: now },
+          ...previous.filter((c) => c.id !== savedId),
+        ];
+      }
+      return [{ id: savedId, title, updated_at: now }, ...previous];
+    });
+  }
+
+  // Generate an interactive Live MCQs Quiz via /api/mcqs.
+  async function generateMcqs(text?: string, imageOverride?: string | null) {
+    const topic = (text ?? input).trim();
+    const imgToSend = imageOverride !== undefined ? imageOverride : attachedImage;
+    if ((!topic && !imgToSend) || loading || !user) return;
+
+    setInput("");
+    setAttachedImage(null);
+    setMessages((previous) => [
+      ...previous,
+      {
+        role: "user",
+        content: topic ? `[MCQs] ${topic}` : "[MCQs] From uploaded image",
+        ...(imgToSend ? { image: imgToSend } : {}),
+      },
+    ]);
+    setLoadingKind("mcqs");
+    setLoading(true);
+    setStreaming(false);
+
+    try {
+      const { data: sessionData, error: sessionError } =
+        await supabase.auth.getSession();
+
+      if (sessionError || !sessionData.session) {
+        throw new Error("Your session expired. Please sign in again.");
+      }
+
+      const response = await fetch("/api/mcqs", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sessionData.session.access_token}`,
+        },
+        body: JSON.stringify({
+          topic,
+          chatId: currentChat,
+          imageData: imgToSend,
+        }),
+      });
+
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || "Could not create MCQs test.");
+      }
+
+      const savedId = result.chatId as string;
+      setCurrentChat(savedId);
+      setMessages((previous) => [
+        ...previous,
+        {
+          role: "assistant",
+          content: result.summary,
+          mcqs: result.mcqs,
+        },
+      ]);
+      updateSidebarOptimistic(
+        savedId,
+        `☑ ${(result.mcqs?.title || topic || "Live MCQs").slice(0, 65)}`
+      );
+    } catch (error: unknown) {
+      const msg =
+        error instanceof Error ? error.message : "MCQs generation failed.";
+      setMessages((previous) => [
+        ...previous,
+        {
+          role: "assistant",
+          content: "Sorry, could not create MCQs test: " + msg,
+        },
+      ]);
+    } finally {
+      setLoading(false);
+    }
   }
 
   // Generate an image via /api/image.
@@ -347,25 +652,7 @@ export default function Home() {
           image: result.image,
         },
       ]);
-
-      setChats((previous) => {
-        const existing = previous.find((c) => c.id === savedId);
-        const now = new Date().toISOString();
-        if (existing) {
-          return [
-            { ...existing, updated_at: now },
-            ...previous.filter((c) => c.id !== savedId),
-          ];
-        }
-        return [
-          {
-            id: savedId,
-            title: `🎨 ${prompt.slice(0, 65)}`,
-            updated_at: now,
-          },
-          ...previous,
-        ];
-      });
+      updateSidebarOptimistic(savedId, `🎨 ${prompt.slice(0, 65)}`);
     } catch (error: unknown) {
       const msg =
         error instanceof Error ? error.message : "Image generation failed.";
@@ -381,15 +668,24 @@ export default function Home() {
     }
   }
 
-  // Send prompt to the secure server API and stream the response live.
-  async function sendMessage(text?: string) {
-    const prompt = (text ?? input).trim();
-    if (!prompt || loading || !user) return;
+  // Send prompt (and optional uploaded image) to /api/chat and stream response.
+  async function sendMessage(text?: string, imageOverride?: string | null) {
+    const rawPrompt = (text ?? input).trim();
+    const imgToSend = imageOverride !== undefined ? imageOverride : attachedImage;
+    if ((!rawPrompt && !imgToSend) || loading || !user) return;
+
+    const displayPrompt =
+      rawPrompt || "Analyze this image and explain what is shown clearly.";
 
     setInput("");
+    setAttachedImage(null);
     setMessages((previous) => [
       ...previous,
-      { role: "user", content: prompt },
+      {
+        role: "user",
+        content: displayPrompt,
+        ...(imgToSend ? { image: imgToSend } : {}),
+      },
     ]);
     setLoadingKind("chat");
     setLoading(true);
@@ -412,7 +708,8 @@ export default function Home() {
           Authorization: `Bearer ${sessionData.session.access_token}`,
         },
         body: JSON.stringify({
-          message: prompt,
+          message: rawPrompt,
+          imageData: imgToSend,
           chatId: currentChat,
         }),
       });
@@ -480,20 +777,10 @@ export default function Home() {
           if (event.done && event.chatId) {
             const savedId = event.chatId;
             setCurrentChat(savedId);
-            setChats((previous) => {
-              const existing = previous.find((c) => c.id === savedId);
-              const now = new Date().toISOString();
-              if (existing) {
-                return [
-                  { ...existing, updated_at: now },
-                  ...previous.filter((c) => c.id !== savedId),
-                ];
-              }
-              return [
-                { id: savedId, title: prompt.slice(0, 70), updated_at: now },
-                ...previous,
-              ];
-            });
+            updateSidebarOptimistic(
+              savedId,
+              (imgToSend ? `🖼 ${displayPrompt}` : displayPrompt).slice(0, 70)
+            );
           }
         }
       }
@@ -531,12 +818,30 @@ export default function Home() {
 
   function handleSubmit() {
     const prompt = input.trim();
-    if (!prompt || loading || !user) return;
-    if (mode === "image" || (mode === "auto" && isImageIntent(prompt))) {
-      void generateImage(prompt);
-    } else {
-      void sendMessage(prompt);
+    if ((!prompt && !attachedImage) || loading || !user) return;
+
+    if (mode === "mcqs") {
+      void generateMcqs(prompt, attachedImage);
+      return;
     }
+
+    if (mode === "image") {
+      void generateImage(prompt);
+      return;
+    }
+
+    if (mode === "auto") {
+      if (isMcqIntent(prompt)) {
+        void generateMcqs(prompt, attachedImage);
+        return;
+      }
+      if (!attachedImage && isImageIntent(prompt)) {
+        void generateImage(prompt);
+        return;
+      }
+    }
+
+    void sendMessage(prompt, attachedImage);
   }
 
   // Not signed in: show authentication screen.
@@ -675,37 +980,39 @@ export default function Home() {
           <section className="welcome">
             <div className="welcome-icon">✦</div>
             <h1>Where should we begin?</h1>
-            <p>Ask anything, generate images, or create viral video scripts.</p>
+            <p>
+              Chat, send photos, take Live MCQs tests, generate images &amp;
+              Google Flow video prompts.
+            </p>
 
             <div className="prompt-grid">
               {[
                 [
-                  "◈",
-                  "Make Gojo art",
-                  "make gojo",
-                  "image",
+                  "☑",
+                  "Live MCQs Test",
+                  "Make 5 MCQs on Artificial Intelligence & General Knowledge",
+                  "mcqs",
                 ],
                 [
-                  "▶",
-                  "Viral AI Video",
-                  "Make a viral Sheru Bhai style AI YouTube Shorts video script with scene-by-scene AI prompts.",
+                  "🎬",
+                  "Google Flow Prompt",
+                  "Write a viral Sheru Bhai style AI video prompt for Google Flow and Gemini with 4 scenes (9:16 Shorts).",
                   "chat",
                 ],
-                ["⌘", "Programming", "Teach me JavaScript step by step.", "chat"],
-                [
-                  "✦",
-                  "Explore AI",
-                  "Explain how artificial intelligence works.",
-                  "chat",
-                ],
+                ["◈", "Make Gojo Art", "make gojo", "image"],
+                ["🖼", "Send Image / Notes", "", "upload"],
               ].map(([icon, title, prompt, cardMode]) => (
                 <button
                   key={title}
                   onClick={() => {
-                    if (cardMode === "image") {
+                    if (cardMode === "upload") {
+                      fileInputRef.current?.click();
+                    } else if (cardMode === "mcqs") {
+                      void generateMcqs(prompt, null);
+                    } else if (cardMode === "image") {
                       void generateImage(prompt);
                     } else {
-                      void sendMessage(prompt);
+                      void sendMessage(prompt, null);
                     }
                   }}
                   className="prompt-card"
@@ -732,22 +1039,21 @@ export default function Home() {
                   <strong>
                     {message.role === "assistant" ? "ASTRION AI" : "YOU"}
                   </strong>
+                  {message.role === "user" && message.image && (
+                    <img
+                      src={message.image}
+                      alt="Uploaded by user"
+                      className="uploaded-chat-image"
+                    />
+                  )}
                   <FormattedMessage content={message.content} />
-                  {message.image && (
-                    <div className="generated-image-wrap">
-                      <img
-                        src={message.image}
-                        alt={message.content || "Generated by ASTRION AI"}
-                        className="generated-image"
-                      />
-                      <a
-                        href={message.image}
-                        download={`astrion-image-${index + 1}.png`}
-                        className="download-image-btn"
-                      >
-                        ↓ Download Image
-                      </a>
-                    </div>
+                  {message.mcqs && <McqQuizCard quiz={message.mcqs} />}
+                  {message.role === "assistant" && message.image && (
+                    <GeneratedImageCard
+                      src={message.image}
+                      alt={message.content || "Generated by ASTRION AI"}
+                      index={index}
+                    />
                   )}
                 </div>
               </article>
@@ -756,9 +1062,11 @@ export default function Home() {
             {loading && !streaming && (
               <div className="thinking">
                 <span className="thinking-dot" />
-                {loadingKind === "image"
-                  ? "ASTRION is creating your image..."
-                  : "ASTRION is thinking..."}
+                {loadingKind === "mcqs"
+                  ? "ASTRION is building your live MCQs test..."
+                  : loadingKind === "image"
+                    ? "ASTRION is creating your image..."
+                    : "ASTRION is thinking..."}
               </div>
             )}
 
@@ -787,15 +1095,38 @@ export default function Home() {
               </button>
               <button
                 type="button"
+                className={`mode-pill ${mode === "mcqs" ? "active" : ""}`}
+                onClick={() => setMode("mcqs")}
+                disabled={loading}
+              >
+                ☑ MCQs
+              </button>
+              <button
+                type="button"
                 className={`mode-pill ${mode === "image" ? "active" : ""}`}
                 onClick={() => setMode("image")}
                 disabled={loading}
               >
                 ◈ Image
               </button>
+              <button
+                type="button"
+                className="mode-pill"
+                onClick={() => {
+                  setMode("chat");
+                  if (!input.trim()) {
+                    setInput(
+                      "Write a Google Flow & Gemini AI video prompt (4 scenes, 9:16) for: "
+                    );
+                  }
+                }}
+                disabled={loading}
+              >
+                🎬 Flow Video
+              </button>
             </div>
 
-            {(mode === "image" || mode === "auto") && (
+            {(mode === "image" || mode === "auto") && !attachedImage && (
               <div className="ratio-picker">
                 {ASPECT_RATIOS.map((ratio) => (
                   <button
@@ -814,6 +1145,18 @@ export default function Home() {
             )}
           </div>
 
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              void handleImagePicked(file);
+              e.target.value = "";
+            }}
+          />
+
           <form
             className="composer"
             onSubmit={(e) => {
@@ -821,15 +1164,44 @@ export default function Home() {
               handleSubmit();
             }}
           >
+            {attachedImage && (
+              <div className="attached-preview">
+                <img src={attachedImage} alt="Attached preview" />
+                <span>Image attached</span>
+                <button
+                  type="button"
+                  onClick={() => setAttachedImage(null)}
+                  aria-label="Remove attached image"
+                >
+                  ×
+                </button>
+              </div>
+            )}
+
             <textarea
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onPaste={(e) => {
+                const items = Array.from(e.clipboardData?.items || []);
+                const imgItem = items.find((it) =>
+                  it.type.startsWith("image/")
+                );
+                if (imgItem) {
+                  const file = imgItem.getAsFile();
+                  if (file) {
+                    e.preventDefault();
+                    void handleImagePicked(file);
+                  }
+                }
+              }}
               placeholder={
-                mode === "image"
-                  ? "Describe any image (e.g. make gojo, cyberpunk lion)..."
-                  : mode === "auto"
-                    ? "Ask anything or say 'make gojo', 'make viral video script'..."
-                    : "Message ASTRION AI..."
+                mode === "mcqs"
+                  ? "Enter any topic (e.g. 10 MCQs on Physics, or attach notes photo)..."
+                  : mode === "image"
+                    ? "Describe any image (e.g. make gojo, cyberpunk lion)..."
+                    : mode === "auto"
+                      ? "Ask anything, send an image, say 'make mcqs' or 'make gojo'..."
+                      : "Message ASTRION AI or paste/attach an image..."
               }
               rows={2}
               maxLength={mode === "image" ? 2000 : 12000}
@@ -845,25 +1217,38 @@ export default function Home() {
               }}
             />
             <div className="composer-bottom">
-              <span>
-                {mode === "image"
-                  ? "Image mode: describe style, colors, and subject."
-                  : mode === "auto"
-                    ? "Smart mode: automatically generates images or answers."
-                    : "AI can make mistakes. Verify important information."}
-              </span>
+              <div className="composer-left-tools">
+                <button
+                  type="button"
+                  className="attach-btn"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={loading}
+                  title="Send image"
+                  aria-label="Attach image"
+                >
+                  🖼 Send Image
+                </button>
+                <span>
+                  {mode === "mcqs"
+                    ? "Live MCQs mode: instant interactive quiz."
+                    : mode === "image"
+                      ? "Image mode: describe style, colors, and subject."
+                      : "Auto: Chat, Vision, MCQs, Images & Google Flow Prompts."}
+                </span>
+              </div>
               <button
                 type="submit"
-                disabled={loading || !input.trim()}
-                aria-label={
-                  mode === "image" ? "Generate image" : "Send message"
-                }
+                className="send-btn"
+                disabled={loading || (!input.trim() && !attachedImage)}
+                aria-label="Send"
               >
                 ↑
               </button>
             </div>
           </form>
-          <p className="footer-note">ASTRION AI · Smart Assistant &amp; Image Studio</p>
+          <p className="footer-note">
+            ASTRION AI · Chat, Vision, Live MCQs &amp; Google Flow Studio
+          </p>
         </div>
       </section>
     </main>
