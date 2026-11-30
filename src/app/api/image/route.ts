@@ -21,14 +21,34 @@ const ASPECT_DIMENSIONS: Record<
   "3:4": { width: 768, height: 1024 },
 };
 
+const ZIMAGE_RESOLUTIONS: Record<AspectRatio, string> = {
+  "1:1": "1024x1024 ( 1:1 )",
+  "16:9": "1280x720 ( 16:9 )",
+  "9:16": "720x1280 ( 9:16 )",
+  "4:3": "1152x864 ( 4:3 )",
+  "3:4": "864x1152 ( 3:4 )",
+};
+
+function detectAspectRatio(prompt: string, fallback: AspectRatio): AspectRatio {
+  if (/\b9\s*:\s*16\b|\b(shorts?|reels?|tiktok|vertical|phone\s+wallpaper)\b/i.test(prompt)) {
+    return "9:16";
+  }
+  if (/\b16\s*:\s*9\b|\b(thumbnail|youtube|widescreen|desktop\s+wallpaper|banner|landscape)\b/i.test(prompt)) {
+    return "16:9";
+  }
+  if (/\b4\s*:\s*3\b/i.test(prompt)) return "4:3";
+  if (/\b3\s*:\s*4\b|\bportrait\b/i.test(prompt)) return "3:4";
+  return fallback;
+}
+
 function errorResponse(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
 }
 
 async function enhanceImagePrompt(rawPrompt: string, geminiKey: string) {
   const cleaned = rawPrompt
-    .replace(/^(please\s+)?(make|create|generate|draw|paint|sketch|design|show)\s+(me\s+)?(a|an|the)?\s*/i, "")
-    .replace(/^(image|picture|pic|photo|wallpaper|artwork|drawing)\s+(of\s+)?/i, "")
+    .replace(/^(please\s+)?(make|create|generate|draw|paint|sketch|design|show|render|banao|bana\s+do|dikhao)\s+(me\s+)?(a|an|the)?\s*/i, "")
+    .replace(/^(image|picture|pic|photo|wallpaper|artwork|drawing|tasveer)\s+(of\s+)?/i, "")
     .trim() || rawPrompt;
 
   if (!geminiKey) return cleaned;
@@ -42,9 +62,9 @@ async function enhanceImagePrompt(rawPrompt: string, geminiKey: string) {
         contents: rawPrompt,
         config: {
           systemInstruction:
-            "Turn the user's short request into one vivid, ultra-detailed English text-to-image prompt (max 45 words). Preserve the exact character, person, or subject requested (e.g. 'make gojo' -> Satoru Gojo from Jujutsu Kaisen, spiky white hair, glowing blue Six Eyes, dark outfit, purple energy aura, anime art). Include style, lighting, and detail. Output ONLY the prompt text with no quotes.",
+            "Turn the user's request into one vivid, ultra-crisp English image-generation prompt (max 55 words). Keep the exact character or subject intact. If it is an anime character (like Gojo, Naruto, Goku), describe crisp modern 2D anime key-visual illustration with clean sharp lineart, studio MAPPA cel shading, vibrant glowing eyes/aura, and dramatic rim lighting (never 3D CGI). For real-world subjects, describe photorealistic DSLR lighting and razor-sharp detail. Output ONLY the prompt text with no quotes.",
           temperature: 0.6,
-          maxOutputTokens: 120,
+          maxOutputTokens: 140,
         },
       }),
       new Promise<never>((_, reject) =>
@@ -58,6 +78,79 @@ async function enhanceImagePrompt(rawPrompt: string, geminiKey: string) {
     console.warn("Prompt enhancer fallback to cleaned prompt:", err);
     return cleaned;
   }
+}
+
+async function generateWithZImageTurbo(
+  prompt: string,
+  aspectRatio: AspectRatio,
+  hfToken?: string
+) {
+  const spaceBase = "https://tongyi-mai-z-image-turbo.hf.space";
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (hfToken) {
+    headers.Authorization = `Bearer ${hfToken}`;
+  }
+
+  const startRes = await fetch(`${spaceBase}/gradio_api/call/generate`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      data: [prompt, ZIMAGE_RESOLUTIONS[aspectRatio], 42, 8, 3, true, []],
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+
+  if (!startRes.ok) {
+    throw Object.assign(
+      new Error(`Z-Image-Turbo init returned HTTP ${startRes.status}`),
+      { status: startRes.status }
+    );
+  }
+
+  const startData = (await startRes.json()) as { event_id?: string };
+  if (!startData.event_id) {
+    throw new Error("Z-Image-Turbo did not return an event_id.");
+  }
+
+  const authHeaders = hfToken ? { Authorization: `Bearer ${hfToken}` } : undefined;
+  const resultRes = await fetch(
+    `${spaceBase}/gradio_api/call/generate/${startData.event_id}`,
+    {
+      headers: authHeaders,
+      signal: AbortSignal.timeout(40_000),
+    }
+  );
+
+  if (!resultRes.ok) {
+    throw new Error(`Z-Image-Turbo result returned HTTP ${resultRes.status}`);
+  }
+
+  const sseText = await resultRes.text();
+  if (sseText.includes("event: error")) {
+    throw new Error("Z-Image-Turbo returned an inference error.");
+  }
+
+  const urlMatch = sseText.match(/"url":\s*"([^"]+)"/);
+  const fileUrl = urlMatch?.[1];
+  if (!fileUrl) {
+    throw new Error("Z-Image-Turbo did not return an image URL.");
+  }
+
+  const imgRes = await fetch(fileUrl, {
+    headers: authHeaders,
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!imgRes.ok) {
+    throw new Error(`Could not download Z-Image-Turbo image (${imgRes.status}).`);
+  }
+
+  const mimeType = imgRes.headers.get("content-type") || "image/png";
+  const base64 = Buffer.from(await imgRes.arrayBuffer()).toString("base64");
+  return {
+    image: `data:${mimeType};base64,${base64}`,
+    caption: `Generated image for: ${prompt}`,
+    provider: "hf-space:z-image-turbo",
+  };
 }
 
 async function generateWithHuggingFace(
@@ -263,8 +356,9 @@ export async function POST(request: NextRequest) {
     const prompt = String(body.prompt || "").trim();
     const chatId = body.chatId ? String(body.chatId) : null;
     const rawRatio = String(body.aspectRatio || "1:1");
-    const aspectRatio: AspectRatio =
+    const requestedRatio: AspectRatio =
       rawRatio in ASPECT_DIMENSIONS ? (rawRatio as AspectRatio) : "1:1";
+    const aspectRatio = detectAspectRatio(prompt, requestedRatio);
 
     if (!prompt || prompt.length > 2000) {
       return errorResponse("Image prompt must be 1–2000 characters.", 400);
@@ -363,6 +457,18 @@ export async function POST(request: NextRequest) {
         );
       } catch (cfErr) {
         console.warn("Cloudflare image fallback triggered:", cfErr);
+      }
+    }
+
+    if (!generated) {
+      try {
+        generated = await generateWithZImageTurbo(
+          visualPrompt,
+          aspectRatio,
+          hfToken
+        );
+      } catch (zErr) {
+        console.warn("Z-Image-Turbo fallback triggered:", zErr);
       }
     }
 

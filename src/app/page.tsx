@@ -38,14 +38,11 @@ type Chat = {
   messages?: Message[];
 };
 
-const ASPECT_RATIOS = ["1:1", "16:9", "9:16", "4:3", "3:4"] as const;
-type AspectRatio = (typeof ASPECT_RATIOS)[number];
-
 const NON_IMAGE_NOUNS =
   /\b(mcq|mcqs|quiz|test|exam|video|videos|youtube|short|shorts|reel|reels|flow|veo|prompt|prompts|script|story|stories|code|coding|app|website|site|webpage|page|component|program|function|api|sql|database|javascript|typescript|python|html|css|react|nextjs|java|calculator|plan|schedule|list|ideas|idea|poem|essay|email|letter|resume|joke|comedy|song|lyrics|summary|table|chart|note|notes|game|bot|project|tutorial|guide|explain|difference|how|why|what|when|who|laugh|smile|sense|sure)\b/i;
 
 const EXPLICIT_IMAGE_WORDS =
-  /\b(image|images|img|picture|pictures|pic|pics|photo|photos|wallpaper|wallpapers|poster|avatar|portrait|logo|illustration|artwork|sketch|painting|thumbnail|tasveer)\b/i;
+  /\b(image|images|img|picture|pictures|pic|pics|photo|photos|wallpaper|wallpapers|poster|avatar|portrait|logo|illustration|artwork|sketch|painting|thumbnail|tasveer|art)\b/i;
 
 const VISUAL_ACTION_START =
   /^(please\s+)?(make|draw|paint|sketch|generate|create|design|show|render|banao|bana\s+do|dikhao)\b/i;
@@ -176,6 +173,39 @@ function renderInlineFormatting(text: string) {
   });
 }
 
+function renderMarkdownText(block: string, keyPrefix: number) {
+  const lines = block.split("\n");
+  return lines.map((line, lineIdx) => {
+    const key = `${keyPrefix}-${lineIdx}`;
+    const headingMatch = line.match(/^(#{1,3})\s+(.*)$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      return (
+        <div className={`md-heading md-h${level}`} key={key}>
+          {renderInlineFormatting(headingMatch[2])}
+        </div>
+      );
+    }
+    const bulletMatch = line.match(/^(\s*)[*-]\s+(.*)$/);
+    if (bulletMatch) {
+      return (
+        <div className="md-list-item" key={key}>
+          <span className="md-bullet">•</span>
+          <span>{renderInlineFormatting(bulletMatch[2])}</span>
+        </div>
+      );
+    }
+    if (!line.trim()) {
+      return <div className="md-spacer" key={key} />;
+    }
+    return (
+      <div className="md-line" key={key}>
+        {renderInlineFormatting(line)}
+      </div>
+    );
+  });
+}
+
 function FormattedMessage({ content }: { content: string }) {
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const blocks = content.split(/(```[\s\S]*?```)/g);
@@ -220,7 +250,7 @@ function FormattedMessage({ content }: { content: string }) {
         }
 
         return (
-          <Fragment key={index}>{renderInlineFormatting(block)}</Fragment>
+          <Fragment key={index}>{renderMarkdownText(block, index)}</Fragment>
         );
       })}
     </div>
@@ -431,8 +461,6 @@ export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
-  const [mode, setMode] = useState<"auto" | "chat" | "mcqs" | "image">("auto");
-  const [aspectRatio, setAspectRatio] = useState<AspectRatio>("1:1");
   const [loading, setLoading] = useState(false);
   const [loadingKind, setLoadingKind] = useState<"chat" | "mcqs" | "image">(
     "chat"
@@ -624,9 +652,6 @@ export default function Home() {
     try {
       const compressed = await compressImageFile(file);
       setAttachedImage(compressed);
-      if (mode === "image") {
-        setMode("auto");
-      }
     } catch (err) {
       alert(err instanceof Error ? err.message : "Could not attach image.");
     }
@@ -752,7 +777,7 @@ export default function Home() {
         body: JSON.stringify({
           prompt,
           chatId: currentChat,
-          aspectRatio,
+          aspectRatio: "1:1",
         }),
       });
 
@@ -939,17 +964,12 @@ export default function Home() {
     const prompt = (overrideText ?? input).trim();
     if ((!prompt && !attachedImage) || loading || !user) return;
 
-    if (mode === "mcqs" || (mode !== "image" && isMcqIntent(prompt))) {
+    if (isMcqIntent(prompt)) {
       void generateMcqs(prompt, attachedImage);
       return;
     }
 
-    if (mode === "image") {
-      void generateImage(prompt);
-      return;
-    }
-
-    if (mode === "auto" && !attachedImage && isImageIntent(prompt)) {
+    if (!attachedImage && isImageIntent(prompt)) {
       void generateImage(prompt);
       return;
     }
@@ -1076,6 +1096,93 @@ export default function Home() {
     );
   }
 
+  const composerForm = (
+    <form
+      className="chatgpt-composer"
+      onSubmit={(e) => {
+        e.preventDefault();
+        handleSubmit();
+      }}
+    >
+      {attachedImage && (
+        <div className="attached-preview">
+          <img src={attachedImage} alt="Attached preview" />
+          <span>Image attached</span>
+          <button
+            type="button"
+            onClick={() => setAttachedImage(null)}
+            aria-label="Remove attached image"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      <textarea
+        value={input}
+        onChange={(e) => setInput(e.target.value)}
+        onPaste={(e) => {
+          const items = Array.from(e.clipboardData?.items || []);
+          const imgItem = items.find((it) => it.type.startsWith("image/"));
+          if (imgItem) {
+            const file = imgItem.getAsFile();
+            if (file) {
+              e.preventDefault();
+              void handleImagePicked(file);
+            }
+          }
+        }}
+        placeholder="Ask anything"
+        rows={1}
+        maxLength={12000}
+        onKeyDown={(e) => {
+          if (
+            e.key === "Enter" &&
+            !e.shiftKey &&
+            !e.nativeEvent.isComposing
+          ) {
+            e.preventDefault();
+            handleSubmit();
+          }
+        }}
+      />
+
+      <div className="chatgpt-composer-bar">
+        <button
+          type="button"
+          className="chatgpt-icon-btn"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={loading}
+          title="Attach image"
+          aria-label="Attach image"
+        >
+          ＋
+        </button>
+
+        <div className="chatgpt-right-btns">
+          <button
+            type="button"
+            className={`chatgpt-icon-btn ${listening ? "listening" : ""}`}
+            onClick={toggleVoiceInput}
+            disabled={loading}
+            title="Voice input"
+            aria-label="Voice input"
+          >
+            {listening ? "●" : "🎙"}
+          </button>
+          <button
+            type="submit"
+            className="chatgpt-send-btn"
+            disabled={loading || (!input.trim() && !attachedImage)}
+            aria-label="Send"
+          >
+            ↑
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+
   // Main application.
   return (
     <main className="app-shell">
@@ -1093,10 +1200,10 @@ export default function Home() {
         </div>
 
         <button className="new-chat" onClick={newChat}>
-          ＋ New conversation
+          ＋ New chat
         </button>
 
-        <div className="history-label">YOUR CONVERSATIONS</div>
+        <div className="history-label">YOUR CHATS</div>
 
         <div className="chat-list">
           {chats.map((chat) => (
@@ -1146,307 +1253,98 @@ export default function Home() {
           <div className="topbar-brand">ASTRION AI</div>
           <div className="status">
             <span />
-            Smart AI online
+            Online
           </div>
         </header>
 
-        {messages.length === 0 ? (
-          <section className="welcome">
-            <div className="welcome-icon">✦</div>
-            <h1>Where should we begin?</h1>
-            <p>
-              Chat, send photos, take Live MCQs tests, generate images &amp;
-              Google Flow video prompts.
-            </p>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          hidden
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            void handleImagePicked(file);
+            e.target.value = "";
+          }}
+        />
 
-            <div className="prompt-grid">
-              {[
-                [
-                  "☑",
-                  "Live MCQs Test",
-                  "Make 5 MCQs on Artificial Intelligence & General Knowledge",
-                  "mcqs",
-                ],
-                [
-                  "🎬",
-                  "Google Flow Prompt",
-                  "Write a viral Sheru Bhai style AI video prompt for Google Flow and Gemini with 4 scenes (9:16 Shorts).",
-                  "chat",
-                ],
-                ["◈", "Make Gojo Art", "make gojo", "image"],
-                ["🖼", "Send Image / Notes", "", "upload"],
-              ].map(([icon, title, prompt, cardMode]) => (
-                <button
-                  key={title}
-                  onClick={() => {
-                    if (cardMode === "upload") {
-                      fileInputRef.current?.click();
-                    } else if (cardMode === "mcqs") {
-                      void generateMcqs(prompt, null);
-                    } else if (cardMode === "image") {
-                      void generateImage(prompt);
-                    } else {
-                      void sendMessage(prompt, null);
-                    }
-                  }}
-                  className="prompt-card"
-                >
-                  <span>{icon}</span>
-                  {title}
-                </button>
-              ))}
-            </div>
+        {messages.length === 0 ? (
+          <section className="chatgpt-welcome">
+            <h1>What can I help with?</h1>
+            <div className="chatgpt-welcome-composer">{composerForm}</div>
           </section>
         ) : (
-          <section className="messages">
-            {messages.map((message, index) => (
-              <article
-                key={index}
-                className={`message ${
-                  message.role === "user" ? "user-message" : ""
-                }`}
-              >
-                <div className="message-icon">
-                  {message.role === "assistant" ? "✦" : "U"}
-                </div>
-                <div className="message-body">
-                  <strong>
-                    {message.role === "assistant" ? "ASTRION AI" : "YOU"}
-                  </strong>
-                  {message.role === "user" && message.image && (
-                    <img
-                      src={message.image}
-                      alt="Uploaded by user"
-                      className="uploaded-chat-image"
-                    />
+          <>
+            <section className="messages">
+              {messages.map((message, index) => (
+                <article
+                  key={index}
+                  className={`message ${
+                    message.role === "user" ? "user-message" : "assistant-message"
+                  }`}
+                >
+                  {message.role === "assistant" && (
+                    <div className="message-icon">✦</div>
                   )}
-                  <FormattedMessage content={message.content} />
-                  {message.mcqs && (
-                    <McqQuizCard
-                      quiz={message.mcqs}
-                      disabled={loading}
-                      onMore={() =>
-                        void generateMcqs(
-                          `Create 5 more unique non-repeating MCQs on: ${
-                            message.mcqs?.title || "the same topic"
-                          }`,
-                          null
-                        )
-                      }
-                    />
-                  )}
-                  {message.role === "assistant" && message.image && (
-                    <GeneratedImageCard
-                      src={message.image}
-                      alt={message.content || "Generated by ASTRION AI"}
-                      index={index}
-                    />
-                  )}
-                </div>
-              </article>
-            ))}
+                  <div className="message-body">
+                    {message.role === "user" && message.image && (
+                      <img
+                        src={message.image}
+                        alt="Uploaded by user"
+                        className="uploaded-chat-image"
+                      />
+                    )}
+                    <div className="message-bubble">
+                      <FormattedMessage content={message.content} />
+                    </div>
+                    {message.mcqs && (
+                      <McqQuizCard
+                        quiz={message.mcqs}
+                        disabled={loading}
+                        onMore={() =>
+                          void generateMcqs(
+                            `Create 5 more unique non-repeating MCQs on: ${
+                              message.mcqs?.title || "the same topic"
+                            }`,
+                            null
+                          )
+                        }
+                      />
+                    )}
+                    {message.role === "assistant" && message.image && (
+                      <GeneratedImageCard
+                        src={message.image}
+                        alt={message.content || "Generated by ASTRION AI"}
+                        index={index}
+                      />
+                    )}
+                  </div>
+                </article>
+              ))}
 
-            {loading && !streaming && (
-              <div className="thinking">
-                <span className="thinking-dot" />
-                {loadingKind === "mcqs"
-                  ? "ASTRION is building your live MCQs test..."
-                  : loadingKind === "image"
-                    ? "ASTRION is creating your image..."
-                    : "ASTRION is thinking..."}
-              </div>
-            )}
+              {loading && !streaming && (
+                <div className="thinking">
+                  <span className="thinking-dot" />
+                  {loadingKind === "mcqs"
+                    ? "Building your live MCQs test..."
+                    : loadingKind === "image"
+                      ? "Creating image..."
+                      : "Thinking..."}
+                </div>
+              )}
 
-            <div ref={bottomRef} />
-          </section>
+              <div ref={bottomRef} />
+            </section>
+
+            <div className="composer-area">
+              {composerForm}
+              <p className="footer-note">
+                ASTRION AI can make mistakes. Check important info.
+              </p>
+            </div>
+          </>
         )}
-
-        <div className="composer-area">
-          <div className="composer-mode-bar">
-            <div className="mode-toggle">
-              <button
-                type="button"
-                className={`mode-pill ${mode === "auto" ? "active" : ""}`}
-                onClick={() => setMode("auto")}
-                disabled={loading}
-              >
-                ✦ Auto
-              </button>
-              <button
-                type="button"
-                className={`mode-pill ${mode === "chat" ? "active" : ""}`}
-                onClick={() => setMode("chat")}
-                disabled={loading}
-              >
-                💬 Chat
-              </button>
-              <button
-                type="button"
-                className={`mode-pill ${mode === "mcqs" ? "active" : ""}`}
-                onClick={() => setMode("mcqs")}
-                disabled={loading}
-              >
-                ☑ MCQs
-              </button>
-              <button
-                type="button"
-                className={`mode-pill ${mode === "image" ? "active" : ""}`}
-                onClick={() => setMode("image")}
-                disabled={loading}
-              >
-                ◈ Image
-              </button>
-              <button
-                type="button"
-                className="mode-pill"
-                onClick={() => {
-                  setMode("auto");
-                  if (!input.trim()) {
-                    setInput(
-                      "Write a Google Flow & Gemini AI video prompt (4 scenes, 9:16) for: "
-                    );
-                  }
-                }}
-                disabled={loading}
-              >
-                🎬 Flow Video
-              </button>
-            </div>
-
-            {(mode === "image" || mode === "auto") && !attachedImage && (
-              <div className="ratio-picker">
-                {ASPECT_RATIOS.map((ratio) => (
-                  <button
-                    key={ratio}
-                    type="button"
-                    className={`ratio-pill ${
-                      aspectRatio === ratio ? "active" : ""
-                    }`}
-                    onClick={() => setAspectRatio(ratio)}
-                    disabled={loading}
-                  >
-                    {ratio}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            hidden
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              void handleImagePicked(file);
-              e.target.value = "";
-            }}
-          />
-
-          <form
-            className="composer"
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleSubmit();
-            }}
-          >
-            {attachedImage && (
-              <div className="attached-preview">
-                <img src={attachedImage} alt="Attached preview" />
-                <span>Image attached</span>
-                <button
-                  type="button"
-                  onClick={() => setAttachedImage(null)}
-                  aria-label="Remove attached image"
-                >
-                  ×
-                </button>
-              </div>
-            )}
-
-            <textarea
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onPaste={(e) => {
-                const items = Array.from(e.clipboardData?.items || []);
-                const imgItem = items.find((it) =>
-                  it.type.startsWith("image/")
-                );
-                if (imgItem) {
-                  const file = imgItem.getAsFile();
-                  if (file) {
-                    e.preventDefault();
-                    void handleImagePicked(file);
-                  }
-                }
-              }}
-              placeholder={
-                mode === "mcqs"
-                  ? "Enter any topic (e.g. 10 MCQs on Physics, or attach notes photo)..."
-                  : mode === "image"
-                    ? "Describe any image (e.g. make gojo, cyberpunk lion)..."
-                    : mode === "auto"
-                      ? "Ask anything, send an image, say 'make mcqs' or 'make gojo'..."
-                      : "Message ASTRION AI or paste/attach an image..."
-              }
-              rows={2}
-              maxLength={mode === "image" ? 2000 : 12000}
-              onKeyDown={(e) => {
-                if (
-                  e.key === "Enter" &&
-                  !e.shiftKey &&
-                  !e.nativeEvent.isComposing
-                ) {
-                  e.preventDefault();
-                  handleSubmit();
-                }
-              }}
-            />
-            <div className="composer-bottom">
-              <div className="composer-left-tools">
-                <button
-                  type="button"
-                  className="attach-btn"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={loading}
-                  title="Send image"
-                  aria-label="Attach image"
-                >
-                  🖼 Send Image
-                </button>
-                <button
-                  type="button"
-                  className={`attach-btn ${listening ? "listening" : ""}`}
-                  onClick={toggleVoiceInput}
-                  disabled={loading}
-                  title="Speak prompt or MCQs request"
-                  aria-label="Voice input"
-                >
-                  {listening ? "🎙 Listening..." : "🎙 Speak"}
-                </button>
-                <span>
-                  {mode === "mcqs"
-                    ? "Live MCQs mode: instant interactive quiz."
-                    : mode === "image"
-                      ? "Image mode: describe style, colors, and subject."
-                      : "Say or type anything — MCQs, Vision, Images & Google Flow Prompts."}
-                </span>
-              </div>
-              <button
-                type="submit"
-                className="send-btn"
-                disabled={loading || (!input.trim() && !attachedImage)}
-                aria-label="Send"
-              >
-                ↑
-              </button>
-            </div>
-          </form>
-          <p className="footer-note">
-            ASTRION AI · Chat, Vision, Live MCQs &amp; Google Flow Studio
-          </p>
-        </div>
       </section>
     </main>
   );
