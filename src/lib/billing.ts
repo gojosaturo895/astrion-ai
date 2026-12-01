@@ -1,5 +1,10 @@
 export const VIDEO_MONTHLY_PRICE_USD = 10;
 
+const FREE_VIDEO_PRO_EMAILS = new Set([
+  "lovenand3@gmail.com",
+  "chaudharygull84@gmail.com",
+]);
+
 export function isUserVideoPro(user: {
   email?: string;
   app_metadata?: Record<string, unknown>;
@@ -11,6 +16,14 @@ export function isUserVideoPro(user: {
   const email = user.email?.toLowerCase() || "";
   if (email && adminEmails.includes(email)) {
     return { isPro: true, isAdmin: true, expiresAt: null as string | null };
+  }
+
+  const extraFreeEmails = (process.env.VIDEO_PRO_EMAILS || "")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  if (email && (FREE_VIDEO_PRO_EMAILS.has(email) || extraFreeEmails.includes(email))) {
+    return { isPro: true, isAdmin: false, expiresAt: null as string | null };
   }
 
   const meta = user.app_metadata || {};
