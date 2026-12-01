@@ -89,6 +89,28 @@ function detectDurationSeconds(prompt: string, fallback: number): number {
   return Math.min(20, Math.max(1, Math.round(raw)));
 }
 
+type VoiceLang = "hindi" | "english" | "mute";
+
+function detectVoiceLang(prompt: string, requested?: unknown): VoiceLang {
+  if (requested === "mute" || /\b(no\s+voice|mute|silent|without\s+voice|bina\s+awaaz)\b/i.test(prompt)) {
+    return "mute";
+  }
+  if (requested === "english") return "english";
+  if (requested === "hindi") return "hindi";
+  if (/\b(in\s+english|english\s+voice|english\s+mein|speak\s+english)\b/i.test(prompt)) {
+    return "english";
+  }
+  if (
+    /[\u0900-\u097F]/.test(prompt) ||
+    /\b(hindi|urdu|hinglish|bolo|bolta|bolti|bol\s*rha|bol\s*raha|bol\s*rahe|kahe|kehe|awaaz|voice\s+in\s+hindi|sheru|bhai|duniya|mera|hamara|khareed|khareedunga|kar\s+raha|ke\s+liye|ki\s+tarah|mujha|mujhe|yaar|dost)\b/i.test(
+      prompt
+    )
+  ) {
+    return "hindi";
+  }
+  return "english";
+}
+
 function errorResponse(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
 }
@@ -111,7 +133,8 @@ function buildFallbackPack(
   rawPrompt: string,
   aspectRatio: VideoRatio,
   totalDuration: number,
-  sceneCount: number
+  sceneCount: number,
+  voiceLang: VoiceLang
 ): VideoDirectorPack {
   const { matched, styleHint } = buildCharacterContextBlock(rawPrompt);
   const isDeity = matched.some((m) => m.category === "deity");
@@ -155,11 +178,18 @@ function buildFallbackPack(
     }
   );
 
-  const spokenDialogue = isSheru
-    ? isJetOrAirport
-      ? "Pura jet, pura airport, aur yeh pura auction aaj se Sheru bhai ka hai!"
-      : "Scene dekho bhai, jahan Sheru bhai khada hota hai wahin se line shuru hoti hai!"
-    : rawPrompt.slice(0, 120);
+  const spokenDialogue =
+    voiceLang === "mute"
+      ? ""
+      : voiceLang === "hindi"
+        ? isSheru
+          ? isJetOrAirport
+            ? "पूरा जेट, पूरा एयरपोर्ट, और यह पूरा ऑक्शन आज से शेरू भाई का है!"
+            : "सीन देखो भाई, जहां शेरू भाई खड़ा होता है वहीं से लाइन शुरू होती है!"
+          : rawPrompt.slice(0, 140)
+        : isSheru
+          ? "Watch closely — from today, this entire airport and jet belong to Sheru Bhai!"
+          : rawPrompt.slice(0, 140);
 
   return {
     title: rawPrompt.slice(0, 60) || "AI Video",
@@ -170,9 +200,9 @@ function buildFallbackPack(
     keyframePrompt,
     scenes: fallbackScenes,
     spokenDialogue,
-    voiceover: isSheru
-      ? `"${spokenDialogue}" [SFX: Heavy bass drop + luxury ambience]`
-      : `${spokenDialogue} [SFX: Cinematic whoosh + subtle ambience]`,
+    voiceover: spokenDialogue
+      ? `"${spokenDialogue}" [SFX: Cinematic ambient audio]`
+      : "Silent cinematic visual [SFX: None]",
     caption: `${rawPrompt.slice(0, 80)} #ASTRIONAI #GoogleFlow #AIVideo`,
   };
 }
@@ -182,6 +212,7 @@ async function buildDirectorPack(
   aspectRatio: VideoRatio,
   totalDuration: number,
   sceneCount: number,
+  voiceLang: VoiceLang,
   geminiKey: string,
   parsedImage: { mimeType: string; data: string } | null
 ): Promise<VideoDirectorPack> {
@@ -189,7 +220,8 @@ async function buildDirectorPack(
     rawPrompt,
     aspectRatio,
     totalDuration,
-    sceneCount
+    sceneCount,
+    voiceLang
   );
 
   if (!geminiKey) {
@@ -212,8 +244,15 @@ async function buildDirectorPack(
     if (parsedImage) {
       parts.push({ inlineData: parsedImage });
     }
+    const voiceRule =
+      voiceLang === "mute"
+        ? "Return empty string for spokenDialogue."
+        : voiceLang === "hindi"
+          ? "Write spokenDialogue in natural expressive HINDI using Devanagari script (हिंदी में, e.g. 'अरे सुनो भाई...')! If the user wrote specific dialogue/lines they want spoken in the prompt, translate/preserve their EXACT intended dialogue cleanly in Hindi!"
+          : "Write spokenDialogue in crisp natural ENGLISH! If the user wrote specific dialogue/lines they want spoken in the prompt, preserve their EXACT intended lines cleanly!";
+
     parts.push({
-      text: `Build a ${totalDuration}-second Google Flow / Veo style AI video production plan for user request: "${rawPrompt}". Aspect ratio: ${aspectRatio}. Required medium: ${styleHint}. Generate ${Math.max(1, sceneCount)} sequential scenes that continue seamlessly.${
+      text: `Build a ${totalDuration}-second Google Flow / Veo style AI video production plan for user request: "${rawPrompt}". Aspect ratio: ${aspectRatio}. Required medium: ${styleHint}. Generate ${Math.max(1, sceneCount)} sequential scenes that continue seamlessly.\n\nVOICE REQUIREMENT (${voiceLang.toUpperCase()}): ${voiceRule}${
         specText
           ? `\n\nSTRICT CHARACTER / DEITY VISUAL SPECS (preserve each character distinctly with ZERO trait mixing):\n${specText}`
           : ""
@@ -348,13 +387,21 @@ async function buildDirectorPack(
 
 async function generateGeminiTtsAudio(
   spokenText: string,
+  voiceLang: VoiceLang,
   geminiKey: string
 ): Promise<string | null> {
   const cleanText = spokenText.replace(/\[[^\]]*\]/g, "").trim();
-  if (!geminiKey || !cleanText) return null;
+  if (!geminiKey || !cleanText || voiceLang === "mute") return null;
 
-  const ttsPrompt = `Speak this line aloud in a deep, bold, charismatic cinema boss voice with crisp pacing and zero extra commentary: ${cleanText}`;
-  for (const model of ["gemini-3.8-flash-tts"]) {
+  const ttsPrompt =
+    voiceLang === "hindi"
+      ? `Speak ONLY the following line aloud naturally in a bold, expressive Indian Hindi cinema voice with realistic emotion and zero extra words: ${cleanText}`
+      : `Speak ONLY the following line aloud naturally in a bold, expressive cinema narrator voice with crisp pacing and zero extra words: ${cleanText}`;
+
+  for (const [model, timeoutMs] of [
+    ["gemini-3.8-flash-tts", 9500],
+    ["gemini-2.5-flash-preview-tts", 7500],
+  ] as const) {
     try {
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
@@ -367,11 +414,14 @@ async function generateGeminiTtsAudio(
             contents: [{ role: "user", parts: [{ text: ttsPrompt }] }],
             generationConfig: { responseModalities: ["AUDIO"] },
           }),
-          signal: AbortSignal.timeout(8_500),
+          signal: AbortSignal.timeout(timeoutMs),
         }
       );
 
-      if (!res.ok) continue;
+      if (!res.ok) {
+        console.warn(`TTS ${model} HTTP ${res.status}`);
+        continue;
+      }
       const json = (await res.json()) as {
         candidates?: Array<{
           content?: {
@@ -385,8 +435,7 @@ async function generateGeminiTtsAudio(
         (p) => p.inlineData?.data
       );
       if (!part?.inlineData?.data) continue;
-      // Keep audio lightweight (< 1.1 MB base64) so Supabase saves cleanly.
-      if (part.inlineData.data.length > 1_100_000) continue;
+      if (part.inlineData.data.length > 6_000_000) continue;
       const mime = part.inlineData.mimeType || "audio/wav";
       return `data:${mime};base64,${part.inlineData.data}`;
     } catch (err) {
@@ -982,6 +1031,7 @@ export async function POST(request: NextRequest) {
 
     const prompt =
       rawPrompt || clipPromptOverride || "Animate this image with cinematic motion";
+    const voiceLang = detectVoiceLang(prompt, body.voiceLang);
 
     const supabase = createClient(url, publishableKey, {
       auth: { persistSession: false, autoRefreshToken: false },
@@ -1067,6 +1117,7 @@ export async function POST(request: NextRequest) {
         aspectRatio,
         totalDuration,
         sceneCount,
+        voiceLang,
         geminiKey,
         parsedImage
       );
@@ -1090,6 +1141,7 @@ export async function POST(request: NextRequest) {
         boundedKeyframePromise,
         generateGeminiTtsAudio(
           directorPack.spokenDialogue || directorPack.voiceover || prompt,
+          voiceLang,
           geminiKey
         ),
         imageData
@@ -1241,6 +1293,7 @@ export async function POST(request: NextRequest) {
       aspectRatio,
       totalDuration,
       sceneCount,
+      voiceLang,
       geminiKey,
       parsedImage
     );
@@ -1258,6 +1311,7 @@ export async function POST(request: NextRequest) {
         : generateKeyframeUrl(firstKeyframePrompt, aspectRatio, hfToken),
       generateGeminiTtsAudio(
         directorPack.spokenDialogue || directorPack.voiceover || prompt,
+        voiceLang,
         geminiKey
       ),
       imageData

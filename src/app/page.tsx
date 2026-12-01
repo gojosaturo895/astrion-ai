@@ -729,21 +729,60 @@ function GeneratedVideoCard({
       : 0;
   const activeClip = effectiveClips[safeIdx];
   const totalSec = effectiveClips.reduce((acc, c) => acc + c.duration, 0);
+  const spokenFallbackText = useMemo(() => {
+    const raw = pack?.spokenDialogue || pack?.voiceover || "";
+    return raw
+      .replace(/\[[^\]]*\]/g, "")
+      .replace(/^(VO|Voiceover)\s*[:\-]\s*/i, "")
+      .replace(/^["']|["']$/g, "")
+      .trim();
+  }, [pack?.spokenDialogue, pack?.voiceover]);
+  const hasVoiceOption = Boolean(audio || spokenFallbackText);
+
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!audio || !activeClip || !el) return;
+    el.currentTime = 0;
+    el.play()
+      .then(() => {
+        setVoiceMuted(false);
+      })
+      .catch(() => {
+        setVoiceMuted(true);
+      });
+  }, [audio, activeClip]);
 
   function toggleVoiceover() {
     const el = audioRef.current;
     const vid = videoRef.current;
-    if (!el) return;
     if (voiceMuted) {
       setVoiceMuted(false);
-      el.currentTime = 0;
       if (vid && vid.paused) {
         void vid.play().catch(() => null);
       }
-      void el.play().catch(() => null);
+      if (el && audio) {
+        el.currentTime = 0;
+        void el.play().catch(() => null);
+      } else if (
+        typeof window !== "undefined" &&
+        "speechSynthesis" in window &&
+        spokenFallbackText
+      ) {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(spokenFallbackText);
+        utter.lang = /[\u0900-\u097F]/.test(spokenFallbackText)
+          ? "hi-IN"
+          : "en-US";
+        utter.onend = () => setVoiceMuted(true);
+        utter.onerror = () => setVoiceMuted(true);
+        window.speechSynthesis.speak(utter);
+      }
     } else {
       setVoiceMuted(true);
-      el.pause();
+      if (el) el.pause();
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
     }
   }
 
@@ -778,9 +817,9 @@ function GeneratedVideoCard({
               }}
               className="generated-video"
             />
-            {audio && (
+            {hasVoiceOption && (
               <>
-                <audio ref={audioRef} src={audio} preload="auto" />
+                {audio && <audio ref={audioRef} src={audio} preload="auto" />}
                 <button
                   type="button"
                   className={`voice-overlay-btn ${!voiceMuted ? "unmuted" : ""}`}
@@ -1014,6 +1053,7 @@ export default function Home() {
   >("auto");
   const [videoRatio, setVideoRatio] = useState<"16:9" | "9:16" | "1:1">("9:16");
   const [videoDuration, setVideoDuration] = useState<number>(5);
+  const [videoVoice, setVideoVoice] = useState<"auto" | "hindi" | "english" | "mute">("auto");
   const [videoProgressText, setVideoProgressText] = useState("");
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [videoPro, setVideoPro] = useState(false);
@@ -1604,6 +1644,7 @@ export default function Home() {
           chatId: currentChat,
           aspectRatio: ratio,
           duration: chosenDur,
+          voiceLang: videoVoice,
           imageData: compactImgToSend,
         }),
       });
@@ -2234,6 +2275,26 @@ export default function Home() {
                         onClick={() => setVideoDuration(sec)}
                       >
                         {sec}s
+                      </button>
+                    ))}
+                  </div>
+                  <div className="video-dur-control">
+                    <span className="video-dur-label">🎙 Voice:</span>
+                    {(
+                      [
+                        { id: "auto", label: "Auto" },
+                        { id: "hindi", label: "Hindi" },
+                        { id: "english", label: "English" },
+                        { id: "mute", label: "Silent" },
+                      ] as const
+                    ).map((v) => (
+                      <button
+                        key={v.id}
+                        type="button"
+                        className={`mini-ratio-btn ${videoVoice === v.id ? "active" : ""}`}
+                        onClick={() => setVideoVoice(v.id)}
+                      >
+                        {v.label}
                       </button>
                     ))}
                   </div>
