@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { GoogleGenAI, Type } from "@google/genai";
 import { isUserVideoPro, VIDEO_MONTHLY_PRICE_USD } from "@/lib/billing";
+import { buildCharacterContextBlock } from "@/lib/character-lore";
 
 // Allow long GPU video synthesis (Keyframe + Wan 2.2 I2V + Gemini TTS) on Vercel.
 export const maxDuration = 300;
@@ -111,23 +112,26 @@ function buildFallbackPack(
   totalDuration: number,
   sceneCount: number
 ): VideoDirectorPack {
-  const isGojo = /\bgojo\b/i.test(rawPrompt);
+  const { matched, styleHint } = buildCharacterContextBlock(rawPrompt);
+  const isDeity = matched.some((m) => m.category === "deity");
+  const isAnime = matched.some((m) => m.category === "anime");
   const isSheru = /\bsheru|shero\b/i.test(rawPrompt);
   const isJetOrAirport = /\b(jet|airport|plane|auction)\b/i.test(rawPrompt);
 
-  const keyframePrompt = isGojo
-    ? "Modern 2D MAPPA anime key visual of Satoru Gojo with spiky silver-white hair, round black sunglasses slightly lowered showing glowing neon blue Six Eyes, dark high-collar Jujutsu uniform, raised hand summoning swirling glowing purple Hollow Purple energy inside a dark shrine, ultra-crisp lineart and vibrant cel lighting"
-    : isSheru
-      ? isJetOrAirport
-        ? `Photorealistic 8K cinematic live-action movie still of ${SHERU_CHARACTER_LORE}, standing confidently inside a grand golden-chandelier luxury auction ballroom with a glittering diamond private jet behind him and suited anthropomorphic VIP onlookers watching, dramatic spotlighting, shallow depth of field`
-        : `Photorealistic 8K cinematic live-action movie still of ${SHERU_CHARACTER_LORE}, in a dramatic luxury cinema scene: ${rawPrompt}, moody golden rim lighting, rich atmospheric haze, DSLR 85mm film grain`
-      : `Photorealistic 8K cinematic live-action still depicting ${rawPrompt}, dramatic studio rim lighting, sharp textures, vivid atmosphere, luxury film grading`;
+  const keyframePrompt =
+    isSheru && isJetOrAirport
+      ? `Photorealistic 8K cinematic live-action movie still of ${SHERU_CHARACTER_LORE}, standing confidently inside a grand golden-chandelier luxury auction ballroom with a glittering diamond private jet behind him and suited anthropomorphic VIP onlookers watching, dramatic spotlighting, shallow depth of field`
+      : matched.length > 0
+        ? `${matched.map((m) => m.visualSpec).join(" alongside ")}, scene: ${rawPrompt}, ${styleHint}`
+        : `Photorealistic 8K cinematic live-action still depicting ${rawPrompt}, dramatic studio rim lighting, sharp textures, vivid atmosphere, luxury film grading`;
 
-  const motionPrompt = isGojo
-    ? "Satoru Gojo turns smoothly toward the camera as glowing purple Hollow Purple energy erupts and swirls violently around his fingers, silver hair and coat flowing dynamically, smooth dolly-in camera orbit"
-    : isSheru
-      ? `Sheru Bhai the white lion boss in crisp white suit and black sunglasses gestures boldly and speaks with charismatic swagger as suited VIPs react in shock, dramatic chandelier spotlights sweeping behind him, smooth cinematic tracking push`
-      : `Smooth fluid cinematic camera dolly push into ${rawPrompt}, realistic natural motion, subtle atmospheric particles, crisp subject stability`;
+  const motionPrompt = isDeity
+    ? `${matched.map((m) => m.name).join(" and ")} radiates serene divine golden light as petals float gently and sacred aura shimmers in slow cinematic camera dolly, ${styleHint}`
+    : isAnime
+      ? `${matched.map((m) => m.name).join(" and ")} turns smoothly toward the camera as signature energy flares dynamically around them, smooth 2D studio anime camera orbit`
+      : isSheru
+        ? `Sheru Bhai the white lion boss in crisp white suit and black sunglasses gestures boldly and speaks with charismatic swagger as suited VIPs react in shock, dramatic chandelier spotlights sweeping behind him, smooth cinematic tracking push`
+        : `Smooth fluid cinematic camera dolly push into ${rawPrompt}, realistic natural motion, subtle atmospheric particles, crisp subject stability`;
 
   const neededScenes = Math.max(1, sceneCount);
   const cameras = [
@@ -199,6 +203,8 @@ async function buildDirectorPack(
         ? [primaryModel, "gemini-3.1-flash-lite"]
         : [primaryModel, "gemini-3.5-flash-lite"];
 
+    const { styleHint, specText } = buildCharacterContextBlock(rawPrompt);
+
     const parts: Array<
       { text: string } | { inlineData: { mimeType: string; data: string } }
     > = [];
@@ -206,9 +212,13 @@ async function buildDirectorPack(
       parts.push({ inlineData: parsedImage });
     }
     parts.push({
-      text: `Build a ${totalDuration}-second Google Flow / Veo style AI video production plan for user request: "${rawPrompt}". Aspect ratio: ${aspectRatio}. Generate ${Math.max(1, sceneCount)} sequential scenes that continue seamlessly.${
+      text: `Build a ${totalDuration}-second Google Flow / Veo style AI video production plan for user request: "${rawPrompt}". Aspect ratio: ${aspectRatio}. Required medium: ${styleHint}. Generate ${Math.max(1, sceneCount)} sequential scenes that continue seamlessly.${
+        specText
+          ? `\n\nSTRICT CHARACTER / DEITY VISUAL SPECS (preserve each character distinctly with ZERO trait mixing):\n${specText}`
+          : ""
+      }${
         parsedImage
-          ? " An input reference image is attached — describe the exact subject, outfit, and setting from that image so the video animates it faithfully."
+          ? "\nAn input reference image is attached — describe the exact subject, outfit, and setting from that image so the video animates it faithfully."
           : ""
       }`,
     });
@@ -437,9 +447,46 @@ async function generateKeyframeUrl(
   }
   if (hfToken) {
     try {
-      return await attempt(hfToken);
+      const authUrl = await attempt(hfToken);
+      if (authUrl) return authUrl;
     } catch (err) {
       console.warn("Keyframe auth Z-Image failed:", err);
+    }
+  }
+
+  // Backup Keyframe: FLUX.1-schnell HF Spaces (crisp, zero-watermark).
+  const fluxDims: Record<VideoRatio, { width: number; height: number }> = {
+    "16:9": { width: 1024, height: 576 },
+    "9:16": { width: 576, height: 1024 },
+    "1:1": { width: 1024, height: 1024 },
+  };
+  const dims = fluxDims[aspectRatio];
+  const seed = Math.floor(Math.random() * 1_000_000);
+  for (const fluxBase of [
+    "https://black-forest-labs-flux-1-schnell.hf.space",
+    "https://evalstate-flux1-schnell.hf.space",
+  ]) {
+    try {
+      const startRes = await fetch(`${fluxBase}/gradio_api/call/infer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          data: [prompt, seed, true, dims.width, dims.height, 4],
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!startRes.ok) continue;
+      const { event_id } = (await startRes.json()) as { event_id?: string };
+      if (!event_id) continue;
+      const sseRes = await fetch(`${fluxBase}/gradio_api/call/infer/${event_id}`, {
+        signal: AbortSignal.timeout(35_000),
+      });
+      if (!sseRes.ok) continue;
+      const sse = await sseRes.text();
+      const match = sse.match(/"url":\s*"([^"]+)"/);
+      if (match?.[1]) return match[1];
+    } catch (fluxErr) {
+      console.warn(`Backup keyframe ${fluxBase} failed:`, fluxErr);
     }
   }
   return null;

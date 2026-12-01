@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { GoogleGenAI } from "@google/genai";
+import { buildCharacterContextBlock } from "@/lib/character-lore";
+
+export const maxDuration = 60;
 
 type Message = {
   role: "user" | "assistant";
@@ -60,53 +63,78 @@ async function enhanceImagePrompt(rawPrompt: string, geminiKey: string) {
   );
   const framingHint = wantsFullBody
     ? "Full-body head-to-toe wide shot cleanly framed with generous space above head and below feet"
-    : "Waist-up medium anime/cinematic shot cleanly framed with full head, hair, shoulders, hands, and torso visible with headroom";
+    : "Waist-up medium shot cleanly framed with full head, crown/hair, shoulders, hands, and upper body visible with headroom";
 
-  const gojoFallback = `${framingHint} of Satoru Gojo from Jujutsu Kaisen, full spiky silver-white hair, confident smirk, bare face with no mask, wearing black round sunglasses slightly lowered on nose showing glowing sky-blue Six Eyes with white eyelashes, dark high-collar Jujutsu uniform with gold button, raised hand holding swirling glowing purple Hollow Purple orb, dark shrine background, modern 2D MAPPA anime key visual, sharp clean lineart, vibrant purple and cyan lighting`;
+  const { matched, styleHint, specText } = buildCharacterContextBlock(rawPrompt);
 
-  const isGojo = /\bgojo\b/i.test(rawPrompt);
+  const deterministicFallback =
+    matched.length > 0
+      ? `${framingHint} of ${matched.map((m) => m.visualSpec).join(" alongside ")}, scene: ${cleaned}, ${styleHint}`
+      : `${framingHint} of ${cleaned}, ${styleHint}`;
 
   if (!geminiKey) {
-    return isGojo ? gojoFallback : `${framingHint} of ${cleaned}`;
+    return deterministicFallback;
   }
 
   try {
     const ai = new GoogleGenAI({ apiKey: geminiKey });
-    const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-    const result = await Promise.race([
-      ai.models.generateContent({
-        model,
-        contents: `User request: "${rawPrompt}"\nFraming requirement: ${framingHint}`,
-        config: {
-          systemInstruction:
-            "Turn the user's request into one vivid, ultra-crisp English text-to-image prompt (max 65 words). CRITICAL RULES:\n1. Follow the requested framing strictly (full-body head-to-toe if user says full/standing, otherwise waist-up/three-quarter medium shot with generous headroom — NEVER a tight cropped face close-up unless user explicitly asks for face close-up).\n2. Keep exact character likeness. For Satoru Gojo (Jujutsu Kaisen): spiky silver-white hair, bare face with NO blindfold or domino eye mask, wearing black round sunglasses slightly lowered on nose revealing glowing neon sky-blue Six Eyes with white eyelashes, dark high-collar Jujutsu uniform with gold button, raised hand holding glowing purple Hollow Purple energy orb, dramatic dark shrine background.\n3. For anime subjects use: modern 2D MAPPA anime key visual illustration, crisp clean lineart, studio cel shading, vibrant glow (NEVER 3D CGI). For real subjects use: photorealistic DSLR lighting and sharp detail.\n4. Output ONLY the prompt text with no quotes.",
-          temperature: 0.45,
-          maxOutputTokens: 160,
-        },
-      }),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("Prompt enhancer timeout")), 3500)
-      ),
-    ]);
+    const primaryModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+    const modelsToTry =
+      primaryModel === "gemini-3.5-flash-lite"
+        ? [primaryModel, "gemini-3.1-flash-lite"]
+        : [primaryModel, "gemini-3.5-flash-lite"];
 
-    const enhanced = result.text?.trim().replace(/^["']|["']$/g, "");
-    if (!enhanced) {
-      return isGojo ? gojoFallback : `${framingHint} of ${cleaned}`;
+    const promptBody = [
+      `User request: "${rawPrompt}"`,
+      `Framing requirement: ${framingHint}`,
+      `Required visual medium/style: ${styleHint}`,
+      specText
+        ? `STRICT CHARACTER / DEITY VISUAL SPECS (preserve each character's unique identity cleanly with ZERO trait mixing):\n${specText}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+
+    for (const model of modelsToTry) {
+      try {
+        const result = await Promise.race([
+          ai.models.generateContent({
+            model,
+            contents: promptBody,
+            config: {
+              systemInstruction:
+                "Turn the user's request into one vivid, ultra-crisp English text-to-image prompt (max 105 words). CRITICAL RULES:\n1. NEVER confuse characters! Distinguish each requested character or Hindu deity strictly by their authentic face, hair, eyes, markings, attire, weapon/props, and art style (for example: Gojo vs Sukuna vs Kakashi vs Killua vs Toshiro vs Kaneki vs Goku vs Naruto; Lord Krishna vs Lord Shiva vs Hanuman vs Rama vs Ganesha). Keep traits completely distinct when multiple characters appear together.\n2. Respect sacred Hindu Gods/Lords (Krishna, Shiva, Hanuman, Rama, Ganesha, Durga, Kali, Saraswati, Lakshmi) using authentic traditional Indian devotional iconography & majestic serene style (never turn Hindu deities into anime characters unless the user explicitly asks for anime).\n3. Respect anime subjects with authentic 2D Japanese studio anime illustration style (never 3D CGI unless asked).\n4. Follow the requested framing strictly with full head/hair/crown visible.\n5. Output ONLY the enhanced prompt text, no quotes or markdown.",
+              temperature: 0.4,
+              maxOutputTokens: 220,
+            },
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("Prompt enhancer timeout")), 7500)
+          ),
+        ]);
+
+        const enhanced = result.text?.trim().replace(/^["']|["']$/g, "");
+        if (!enhanced) continue;
+
+        if (
+          matched.some((m) => m.id === "gojo") &&
+          !/\b(blindfold|mask)\b/i.test(rawPrompt) &&
+          /\b(wearing|wears|with)\s+(a\s+)?(black\s+)?(cloth\s+)?(blindfold|mask)\b/i.test(
+            enhanced
+          )
+        ) {
+          return deterministicFallback;
+        }
+        return enhanced;
+      } catch (innerErr) {
+        console.warn(`Prompt enhancer ${model} failed:`, innerErr);
+      }
     }
-    if (
-      isGojo &&
-      !/\b(blindfold|mask)\b/i.test(rawPrompt) &&
-      /\b(wearing|wears|with)\s+(a\s+)?(black\s+)?(cloth\s+)?(blindfold|mask)\b/i.test(
-        enhanced
-      )
-    ) {
-      return gojoFallback;
-    }
-    return enhanced;
   } catch (err) {
-    console.warn("Prompt enhancer fallback to cleaned prompt:", err);
-    return isGojo ? gojoFallback : `${framingHint} of ${cleaned}`;
+    console.warn("Prompt enhancer fallback:", err);
   }
+
+  return deterministicFallback;
 }
 
 async function generateWithZImageTurbo(
@@ -115,71 +143,149 @@ async function generateWithZImageTurbo(
   hfToken?: string
 ) {
   const spaceBase = "https://tongyi-mai-z-image-turbo.hf.space";
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (hfToken) {
-    headers.Authorization = `Bearer ${hfToken}`;
-  }
-
-  const startRes = await fetch(`${spaceBase}/gradio_api/call/generate`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      data: [prompt, ZIMAGE_RESOLUTIONS[aspectRatio], 42, 9, 3, true, []],
-    }),
-    signal: AbortSignal.timeout(15_000),
-  });
-
-  if (!startRes.ok) {
-    throw Object.assign(
-      new Error(`Z-Image-Turbo init returned HTTP ${startRes.status}`),
-      { status: startRes.status }
-    );
-  }
-
-  const startData = (await startRes.json()) as { event_id?: string };
-  if (!startData.event_id) {
-    throw new Error("Z-Image-Turbo did not return an event_id.");
-  }
-
-  const authHeaders = hfToken ? { Authorization: `Bearer ${hfToken}` } : undefined;
-  const resultRes = await fetch(
-    `${spaceBase}/gradio_api/call/generate/${startData.event_id}`,
-    {
-      headers: authHeaders,
-      signal: AbortSignal.timeout(40_000),
+  const attempt = async (token?: string) => {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
     }
-  );
 
-  if (!resultRes.ok) {
-    throw new Error(`Z-Image-Turbo result returned HTTP ${resultRes.status}`);
-  }
+    const startRes = await fetch(`${spaceBase}/gradio_api/call/generate`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        data: [prompt, ZIMAGE_RESOLUTIONS[aspectRatio], 42, 9, 3, true, []],
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
 
-  const sseText = await resultRes.text();
-  if (sseText.includes("event: error")) {
-    throw new Error("Z-Image-Turbo returned an inference error.");
-  }
+    if (!startRes.ok) {
+      throw Object.assign(
+        new Error(`Z-Image-Turbo init returned HTTP ${startRes.status}`),
+        { status: startRes.status }
+      );
+    }
 
-  const urlMatch = sseText.match(/"url":\s*"([^"]+)"/);
-  const fileUrl = urlMatch?.[1];
-  if (!fileUrl) {
-    throw new Error("Z-Image-Turbo did not return an image URL.");
-  }
+    const startData = (await startRes.json()) as { event_id?: string };
+    if (!startData.event_id) {
+      throw new Error("Z-Image-Turbo did not return an event_id.");
+    }
 
-  const imgRes = await fetch(fileUrl, {
-    headers: authHeaders,
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!imgRes.ok) {
-    throw new Error(`Could not download Z-Image-Turbo image (${imgRes.status}).`);
-  }
+    const authHeaders = token ? { Authorization: `Bearer ${token}` } : undefined;
+    const resultRes = await fetch(
+      `${spaceBase}/gradio_api/call/generate/${startData.event_id}`,
+      {
+        headers: authHeaders,
+        signal: AbortSignal.timeout(38_000),
+      }
+    );
 
-  const mimeType = imgRes.headers.get("content-type") || "image/png";
-  const base64 = Buffer.from(await imgRes.arrayBuffer()).toString("base64");
-  return {
-    image: `data:${mimeType};base64,${base64}`,
-    caption: `Generated image for: ${prompt}`,
-    provider: "hf-space:z-image-turbo",
+    if (!resultRes.ok) {
+      throw new Error(`Z-Image-Turbo result returned HTTP ${resultRes.status}`);
+    }
+
+    const sseText = await resultRes.text();
+    if (sseText.includes("event: error")) {
+      throw new Error("Z-Image-Turbo returned an inference error.");
+    }
+
+    const urlMatch = sseText.match(/"url":\s*"([^"]+)"/);
+    const fileUrl = urlMatch?.[1];
+    if (!fileUrl) {
+      throw new Error("Z-Image-Turbo did not return an image URL.");
+    }
+
+    const imgRes = await fetch(fileUrl, {
+      headers: authHeaders,
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!imgRes.ok) {
+      throw new Error(`Could not download Z-Image-Turbo image (${imgRes.status}).`);
+    }
+
+    const mimeType = imgRes.headers.get("content-type") || "image/png";
+    const base64 = Buffer.from(await imgRes.arrayBuffer()).toString("base64");
+    return {
+      image: `data:${mimeType};base64,${base64}`,
+      caption: `Generated image for: ${prompt}`,
+      provider: token ? "hf-space:z-image-turbo-auth" : "hf-space:z-image-turbo",
+    };
   };
+
+  try {
+    return await attempt(undefined);
+  } catch (anonErr) {
+    if (hfToken) {
+      return await attempt(hfToken);
+    }
+    throw anonErr;
+  }
+}
+
+async function generateWithFluxSchnellSpace(
+  prompt: string,
+  aspectRatio: AspectRatio,
+  hfToken?: string
+) {
+  const dims = ASPECT_DIMENSIONS[aspectRatio];
+  const spaces = [
+    "https://black-forest-labs-flux-1-schnell.hf.space",
+    "https://evalstate-flux1-schnell.hf.space",
+  ];
+  const seed = Math.floor(Math.random() * 1_000_000);
+
+  for (const spaceBase of spaces) {
+    for (const token of [undefined, hfToken || undefined]) {
+      if (token === undefined && spaces.length === 0) continue;
+      try {
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        if (token) headers.Authorization = `Bearer ${token}`;
+
+        const startRes = await fetch(`${spaceBase}/gradio_api/call/infer`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            data: [prompt, seed, true, dims.width, dims.height, 4],
+          }),
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (!startRes.ok) continue;
+
+        const { event_id } = (await startRes.json()) as { event_id?: string };
+        if (!event_id) continue;
+
+        const authHeaders = token ? { Authorization: `Bearer ${token}` } : undefined;
+        const resultRes = await fetch(`${spaceBase}/gradio_api/call/infer/${event_id}`, {
+          headers: authHeaders,
+          signal: AbortSignal.timeout(35_000),
+        });
+        if (!resultRes.ok) continue;
+
+        const sseText = await resultRes.text();
+        if (sseText.includes("event: error")) continue;
+
+        const fileUrl = sseText.match(/"url":\s*"([^"]+)"/)?.[1];
+        if (!fileUrl) continue;
+
+        const imgRes = await fetch(fileUrl, {
+          headers: authHeaders,
+          signal: AbortSignal.timeout(20_000),
+        });
+        if (!imgRes.ok) continue;
+
+        const mimeType = imgRes.headers.get("content-type") || "image/webp";
+        const base64 = Buffer.from(await imgRes.arrayBuffer()).toString("base64");
+        return {
+          image: `data:${mimeType};base64,${base64}`,
+          caption: `Generated image for: ${prompt}`,
+          provider: `hf-space:${spaceBase.includes("evalstate") ? "evalstate-flux1" : "bfl-flux1"}`,
+        };
+      } catch (err) {
+        console.warn(`FLUX Space ${spaceBase} failed:`, err);
+      }
+      if (!hfToken) break;
+    }
+  }
+  throw new Error("All FLUX.1-schnell spaces failed.");
 }
 
 async function generateWithHuggingFace(
@@ -498,6 +604,18 @@ export async function POST(request: NextRequest) {
         );
       } catch (zErr) {
         console.warn("Z-Image-Turbo fallback triggered:", zErr);
+      }
+    }
+
+    if (!generated) {
+      try {
+        generated = await generateWithFluxSchnellSpace(
+          visualPrompt,
+          aspectRatio,
+          hfToken
+        );
+      } catch (fluxErr) {
+        console.warn("FLUX.1-schnell HF Spaces fallback triggered:", fluxErr);
       }
     }
 
