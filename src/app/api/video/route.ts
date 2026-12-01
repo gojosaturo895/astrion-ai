@@ -385,6 +385,24 @@ async function buildDirectorPack(
   return fallbackPack;
 }
 
+function wrapPcmAsWav(pcmBuf: Buffer, sampleRate = 24000): Buffer {
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + pcmBuf.length, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); // PCM
+  header.writeUInt16LE(1, 22); // Mono
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(pcmBuf.length, 40);
+  return Buffer.concat([header, pcmBuf]);
+}
+
 async function generateGeminiTtsAudio(
   spokenText: string,
   voiceLang: VoiceLang,
@@ -436,8 +454,17 @@ async function generateGeminiTtsAudio(
       );
       if (!part?.inlineData?.data) continue;
       if (part.inlineData.data.length > 6_000_000) continue;
-      const mime = part.inlineData.mimeType || "audio/wav";
-      return `data:${mime};base64,${part.inlineData.data}`;
+      const rawMime = (part.inlineData.mimeType || "audio/wav").toLowerCase();
+      if (rawMime.includes("l16") || rawMime.includes("pcm")) {
+        const rateMatch = rawMime.match(/rate=(\d+)/);
+        const rate = rateMatch ? Number(rateMatch[1]) : 24000;
+        const wavBuf = wrapPcmAsWav(
+          Buffer.from(part.inlineData.data, "base64"),
+          Number.isFinite(rate) ? rate : 24000
+        );
+        return `data:audio/wav;base64,${wavBuf.toString("base64")}`;
+      }
+      return `data:${part.inlineData.mimeType || "audio/wav"};base64,${part.inlineData.data}`;
     } catch (err) {
       console.warn(`TTS model ${model} failed:`, err);
     }

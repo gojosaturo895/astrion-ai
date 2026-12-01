@@ -42,7 +42,7 @@ export async function persistDataUrlToStorage(
   const admin = getAdminClient();
   if (!admin) return dataUrlOrUrl;
 
-  const match = dataUrlOrUrl.match(/^data:([^;]+);base64,(.+)$/);
+  const match = dataUrlOrUrl.match(/^data:([^,;]+)(?:;[^,]+)*;base64,(.+)$/);
   if (!match) return dataUrlOrUrl;
 
   const mimeType = match[1].trim();
