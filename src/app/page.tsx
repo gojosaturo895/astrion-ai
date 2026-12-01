@@ -909,6 +909,54 @@ function GeneratedVideoCard({
   );
 }
 
+async function getFreshAccessToken(
+  supabaseClient: ReturnType<typeof createClient>,
+  forceRefresh = false
+): Promise<string> {
+  if (!forceRefresh) {
+    const { data: sessionData } = await supabaseClient.auth.getSession();
+    const session = sessionData.session;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      session?.access_token &&
+      (!session.expires_at || session.expires_at - 90 > nowSec)
+    ) {
+      return session.access_token;
+    }
+  }
+
+  const { data: refreshed, error } = await supabaseClient.auth.refreshSession();
+  if (!error && refreshed.session?.access_token) {
+    return refreshed.session.access_token;
+  }
+
+  const { data: fallbackSession } = await supabaseClient.auth.getSession();
+  if (!forceRefresh && fallbackSession.session?.access_token) {
+    return fallbackSession.session.access_token;
+  }
+
+  throw new Error("Session expired — please log out and sign in again.");
+}
+
+async function fetchWithFreshAuthFromClient(
+  supabaseClient: ReturnType<typeof createClient>,
+  url: string,
+  init: RequestInit
+): Promise<Response> {
+  let token = await getFreshAccessToken(supabaseClient, false);
+  const makeHeaders = (t: string) => ({
+    ...(init.headers as Record<string, string> | undefined),
+    Authorization: `Bearer ${t}`,
+  });
+
+  let res = await fetch(url, { ...init, headers: makeHeaders(token) });
+  if (res.status === 401) {
+    token = await getFreshAccessToken(supabaseClient, true);
+    res = await fetch(url, { ...init, headers: makeHeaders(token) });
+  }
+  return res;
+}
+
 export default function Home() {
   const supabase = useMemo(() => createClient(), []);
   const [user, setUser] = useState<User | null>(null);
@@ -1351,6 +1399,10 @@ export default function Home() {
     });
   }
 
+  function fetchWithFreshAuth(url: string, init: RequestInit): Promise<Response> {
+    return fetchWithFreshAuthFromClient(supabase, url, init);
+  }
+
   // Generate an interactive Live MCQs Quiz via /api/mcqs.
   async function generateMcqs(
     text?: string,
@@ -1385,19 +1437,9 @@ export default function Home() {
     abortRef.current = controller;
 
     try {
-      const { data: sessionData, error: sessionError } =
-        await supabase.auth.getSession();
-
-      if (sessionError || !sessionData.session) {
-        throw new Error("Your session expired. Please sign in again.");
-      }
-
-      const response = await fetch("/api/mcqs", {
+      const response = await fetchWithFreshAuth("/api/mcqs", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${sessionData.session.access_token}`,
-        },
+        headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
           topic,
@@ -1451,25 +1493,16 @@ export default function Home() {
     setCheckoutLoading(true);
     setCheckoutError("");
     try {
-      const { data: sessionData, error: sessionError } =
-        await supabase.auth.getSession();
-      if (sessionError || !sessionData.session) {
-        throw new Error("Please sign in again.");
-      }
-
-      const res = await fetch("/api/billing", {
+      const res = await fetchWithFreshAuth("/api/billing", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${sessionData.session.access_token}`,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "checkout" }),
       });
       const data = (await res.json()) as { url?: string; error?: string };
       if (!res.ok || !data.url) {
         throw new Error(data.error || "Could not start checkout.");
       }
-      window.location.href = data.url;
+      window.location.assign(data.url);
     } catch (err: unknown) {
       setCheckoutError(
         err instanceof Error ? err.message : "Could not start checkout."
@@ -1521,22 +1554,10 @@ export default function Home() {
     abortRef.current = controller;
 
     try {
-      const { data: sessionData, error: sessionError } =
-        await supabase.auth.getSession();
-
-      if (sessionError || !sessionData.session) {
-        throw new Error("Your session expired. Please sign in again.");
-      }
-
-      const accessToken = sessionData.session.access_token;
-
       // Stage 1: Prepare Director Pack + Crisp Keyframe + Gemini TTS Voiceover.
-      const prepRes = await fetch("/api/video", {
+      const prepRes = await fetchWithFreshAuth("/api/video", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${accessToken}`,
-        },
+        headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
           stage: "prepare",
@@ -1607,12 +1628,9 @@ export default function Home() {
             );
             await new Promise((r) => setTimeout(r, 1500));
           }
-          renderRes = await fetch("/api/video", {
+          renderRes = await fetchWithFreshAuth("/api/video", {
             method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${accessToken}`,
-            },
+            headers: { "Content-Type": "application/json" },
             signal: controller.signal,
             body: JSON.stringify({
               stage: "render",
@@ -1714,19 +1732,9 @@ export default function Home() {
     setStreaming(false);
 
     try {
-      const { data: sessionData, error: sessionError } =
-        await supabase.auth.getSession();
-
-      if (sessionError || !sessionData.session) {
-        throw new Error("Your session expired. Please sign in again.");
-      }
-
-      const response = await fetch("/api/image", {
+      const response = await fetchWithFreshAuth("/api/image", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${sessionData.session.access_token}`,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt,
           chatId: currentChat,
@@ -1800,19 +1808,9 @@ export default function Home() {
     abortRef.current = controller;
 
     try {
-      const { data: sessionData, error: sessionError } =
-        await supabase.auth.getSession();
-
-      if (sessionError || !sessionData.session) {
-        throw new Error("Your session expired. Please sign in again.");
-      }
-
-      const response = await fetch("/api/chat", {
+      const response = await fetchWithFreshAuth("/api/chat", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${sessionData.session.access_token}`,
-        },
+        headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
           message: rawPrompt,
