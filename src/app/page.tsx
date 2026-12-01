@@ -84,6 +84,29 @@ const MCQ_DEFINITIONAL =
 const NON_QUIZ_TESTS =
   /\b(speed\s+test|internet\s+test|blood\s+test|covid\s+test|pregnancy\s+test|typing\s+test|mic\s+test|sound\s+test|unit\s+test|test\s+(this|my)\s+(code|app|website|api|function|script))\b/i;
 
+const DIRECT_VIDEO_PRO_EMAILS = new Set([
+  "mihirrajwansh8@gmail.com",
+  "lovenand3@gmail.com",
+  "chaudharygull84@gmail.com",
+]);
+
+function hasDirectVideoPro(u: User | null): boolean {
+  if (!u) return false;
+  const email = u.email?.toLowerCase() || "";
+  if (email && DIRECT_VIDEO_PRO_EMAILS.has(email)) return true;
+  const plan = String(u.app_metadata?.video_plan || "").toLowerCase();
+  if (plan !== "pro") return false;
+  const exp =
+    typeof u.app_metadata?.video_plan_expires_at === "string"
+      ? u.app_metadata.video_plan_expires_at
+      : null;
+  if (exp) {
+    const ms = new Date(exp).getTime();
+    if (!Number.isFinite(ms) || ms <= Date.now()) return false;
+  }
+  return true;
+}
+
 type SpeechRecognitionEventLike = {
   results: ArrayLike<{
     isFinal?: boolean;
@@ -906,6 +929,7 @@ export default function Home() {
   const [videoProgressText, setVideoProgressText] = useState("");
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [videoPro, setVideoPro] = useState(false);
+  const effectiveVideoPro = videoPro || hasDirectVideoPro(user);
   const [stripeConfigured, setStripeConfigured] = useState(false);
   const [paymentUrl, setPaymentUrl] = useState("");
   const [supportEmail, setSupportEmail] = useState("");
@@ -1033,7 +1057,7 @@ export default function Home() {
 
     async function syncBilling() {
       const { data: sessionData } = await supabase.auth.getSession();
-      const accessToken = sessionData.session?.access_token;
+      let accessToken = sessionData.session?.access_token;
       if (!accessToken || !active) return;
 
       const params = new URLSearchParams(window.location.search);
@@ -1053,9 +1077,18 @@ export default function Home() {
         window.history.replaceState({}, "", window.location.pathname);
       }
 
-      const res = await fetch("/api/billing", {
+      let res = await fetch("/api/billing", {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
+      if (res.status === 401 && active) {
+        const refreshed = await supabase.auth.refreshSession().catch(() => null);
+        accessToken = refreshed?.data?.session?.access_token;
+        if (accessToken) {
+          res = await fetch("/api/billing", {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+        }
+      }
       if (!res.ok || !active) return;
       const info = (await res.json()) as {
         isVideoPro?: boolean;
@@ -1378,7 +1411,7 @@ export default function Home() {
     const chosenDur = Math.min(20, Math.max(1, durationOverride ?? videoDuration));
     if ((!prompt && !imgToSend) || loading || !user) return;
 
-    if (!videoPro) {
+    if (!effectiveVideoPro) {
       setPlusMenuOpen(false);
       setCheckoutError("");
       setUpgradeModalOpen(true);
@@ -2175,7 +2208,7 @@ export default function Home() {
                 role="menuitem"
                 onClick={() => {
                   setPlusMenuOpen(false);
-                  if (!videoPro) {
+                  if (!effectiveVideoPro) {
                     setCheckoutError("");
                     setUpgradeModalOpen(true);
                     return;
@@ -2186,8 +2219,8 @@ export default function Home() {
               >
                 <span className="plus-item-icon">🎬</span>
                 <span>Create AI video · 1–20s</span>
-                <span className={`plus-price-pill ${videoPro ? "pro" : ""}`}>
-                  {videoPro ? "PRO ✓" : "$10/mo"}
+                <span className={`plus-price-pill ${effectiveVideoPro ? "pro" : ""}`}>
+                  {effectiveVideoPro ? "PRO ✓" : "$10/mo"}
                 </span>
               </button>
               <button
@@ -2437,15 +2470,15 @@ export default function Home() {
             <div>{user.email}</div>
             <button
               type="button"
-              className={`plan-status-btn ${videoPro ? "pro" : ""}`}
+              className={`plan-status-btn ${effectiveVideoPro ? "pro" : ""}`}
               onClick={() => {
-                if (!videoPro) {
+                if (!effectiveVideoPro) {
                   setCheckoutError("");
                   setUpgradeModalOpen(true);
                 }
               }}
             >
-              {videoPro ? "✦ Video Pro ($10/mo)" : "Upgrade Video · $10/mo"}
+              {effectiveVideoPro ? "✦ Video Pro ($10/mo)" : "Upgrade Video · $10/mo"}
             </button>
           </div>
           <button onClick={logout} className="logout-button">

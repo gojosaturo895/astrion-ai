@@ -1,6 +1,7 @@
 export const VIDEO_MONTHLY_PRICE_USD = 10;
 
 const FREE_VIDEO_PRO_EMAILS = new Set([
+  "mihirrajwansh8@gmail.com",
   "lovenand3@gmail.com",
   "chaudharygull84@gmail.com",
 ]);
