@@ -949,12 +949,15 @@ export default function Home() {
   const [streaming, setStreaming] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [listening, setListening] = useState(false);
+  const [openingChatId, setOpeningChatId] = useState<string | null>(null);
+  const [chatLoadError, setChatLoadError] = useState("");
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const openChatSeqRef = useRef(0);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const submitFnRef = useRef<(overrideText?: string) => void>(() => {});
 
@@ -1168,6 +1171,11 @@ export default function Home() {
   // Start new conversation.
   function newChat() {
     abortRef.current?.abort();
+    openChatSeqRef.current += 1;
+    setOpeningChatId(null);
+    setChatLoadError("");
+    setLoading(false);
+    setStreaming(false);
     setCurrentChat(null);
     setMessages([]);
     setInput("");
@@ -1178,27 +1186,84 @@ export default function Home() {
     setSidebarOpen(false);
   }
 
-  // Open saved conversation.
+  // Open saved conversation reliably via Vercel /api/chats with direct Supabase fallback & retry.
   async function openChat(id: string) {
+    const seq = ++openChatSeqRef.current;
     abortRef.current?.abort();
-    const { data, error } = await supabase
-      .from("conversations")
-      .select("id,messages")
-      .eq("id", id)
-      .single();
-
-    if (error) {
-      alert("Could not load conversation.");
-      return;
-    }
-
-    setCurrentChat(data.id);
-    setMessages(data.messages || []);
-    setAttachedImage(null);
-    setAttachedDoc(null);
-    setComposerMode("auto");
-    setPlusMenuOpen(false);
+    setLoading(false);
+    setStreaming(false);
+    setChatLoadError("");
+    setOpeningChatId(id);
     setSidebarOpen(false);
+
+    try {
+      let { data: sessionData } = await supabase.auth.getSession();
+      let accessToken = sessionData.session?.access_token;
+      if (!accessToken) {
+        const refreshed = await supabase.auth.refreshSession().catch(() => null);
+        accessToken = refreshed?.data?.session?.access_token;
+        sessionData = refreshed?.data ?? sessionData;
+      }
+
+      let loadedMessages: Message[] | null = null;
+      let loadedId = id;
+
+      if (accessToken) {
+        let res = await fetch(`/api/chats?id=${encodeURIComponent(id)}`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }).catch(() => null);
+
+        if (res && res.status === 401) {
+          const refreshed = await supabase.auth.refreshSession().catch(() => null);
+          const freshTok = refreshed?.data?.session?.access_token;
+          if (freshTok) {
+            res = await fetch(`/api/chats?id=${encodeURIComponent(id)}`, {
+              headers: { Authorization: `Bearer ${freshTok}` },
+            }).catch(() => null);
+          }
+        }
+
+        if (res && res.ok) {
+          const json = (await res.json()) as { id?: string; messages?: Message[] };
+          loadedId = json.id || id;
+          loadedMessages = Array.isArray(json.messages) ? json.messages : [];
+        } else if (res && res.status === 404) {
+          await loadChats();
+          throw new Error("This conversation was already deleted.");
+        }
+      }
+
+      if (loadedMessages === null) {
+        const { data, error } = await supabase
+          .from("conversations")
+          .select("id,messages")
+          .eq("id", id)
+          .single();
+
+        if (error) {
+          throw new Error(error.message || "Could not load conversation.");
+        }
+        loadedId = data.id;
+        loadedMessages = Array.isArray(data.messages) ? data.messages : [];
+      }
+
+      if (openChatSeqRef.current !== seq) return;
+      setCurrentChat(loadedId);
+      setMessages(loadedMessages);
+      setAttachedImage(null);
+      setAttachedDoc(null);
+      setComposerMode("auto");
+      setPlusMenuOpen(false);
+    } catch (err: unknown) {
+      if (openChatSeqRef.current !== seq) return;
+      const msg =
+        err instanceof Error ? err.message : "Could not load conversation.";
+      setChatLoadError(msg);
+    } finally {
+      if (openChatSeqRef.current === seq) {
+        setOpeningChatId(null);
+      }
+    }
   }
 
   // Delete conversation.
@@ -1207,14 +1272,27 @@ export default function Home() {
       return;
     }
 
-    const { error } = await supabase
-      .from("conversations")
-      .delete()
-      .eq("id", id);
+    const { data: sessionData } = await supabase.auth.getSession();
+    const accessToken = sessionData.session?.access_token;
+    let deleted = false;
+    if (accessToken) {
+      const res = await fetch(`/api/chats?id=${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }).catch(() => null);
+      if (res?.ok) deleted = true;
+    }
 
-    if (error) {
-      alert(error.message);
-      return;
+    if (!deleted) {
+      const { error } = await supabase
+        .from("conversations")
+        .delete()
+        .eq("id", id);
+
+      if (error) {
+        alert(error.message);
+        return;
+      }
     }
 
     if (currentChat === id) {
@@ -2294,6 +2372,7 @@ export default function Home() {
     <main className="app-shell">
       {sidebarOpen && (
         <button
+          type="button"
           className="mobile-overlay"
           onClick={() => setSidebarOpen(false)}
           aria-label="Close sidebar"
@@ -2423,7 +2502,7 @@ export default function Home() {
           <span>✦</span> ASTRION
         </div>
 
-        <button className="new-chat" onClick={newChat}>
+        <button type="button" className="new-chat" onClick={newChat}>
           ＋ New chat
         </button>
 
@@ -2441,19 +2520,21 @@ export default function Home() {
           {filteredChats.map((chat) => (
             <div
               className={`chat-row ${
-                currentChat === chat.id ? "selected" : ""
+                currentChat === chat.id || openingChatId === chat.id ? "selected" : ""
               }`}
               key={chat.id}
             >
               <button
+                type="button"
                 className="chat-title"
-                onClick={() => openChat(chat.id)}
+                onClick={() => void openChat(chat.id)}
               >
-                {chat.title}
+                {openingChatId === chat.id ? `⏳ ${chat.title}` : chat.title}
               </button>
               <button
+                type="button"
                 className="delete-button"
-                onClick={() => deleteChat(chat.id)}
+                onClick={() => void deleteChat(chat.id)}
                 aria-label="Delete conversation"
               >
                 ×
@@ -2481,7 +2562,7 @@ export default function Home() {
               {effectiveVideoPro ? "✦ Video Pro ($10/mo)" : "Upgrade Video · $10/mo"}
             </button>
           </div>
-          <button onClick={logout} className="logout-button">
+          <button type="button" onClick={logout} className="logout-button">
             Log out ↗
           </button>
         </div>
@@ -2531,6 +2612,19 @@ export default function Home() {
             e.target.value = "";
           }}
         />
+
+        {openingChatId && (
+          <div className="thinking" style={{ margin: "12px 24px 0" }}>
+            <span className="thinking-dot" />
+            Opening saved conversation...
+          </div>
+        )}
+
+        {chatLoadError && (
+          <div className="image-fallback-note" style={{ margin: "12px 24px 0" }}>
+            {chatLoadError}
+          </div>
+        )}
 
         {messages.length === 0 ? (
           <section className="chatgpt-welcome">

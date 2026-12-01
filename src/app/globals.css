@@ -32,6 +32,8 @@ textarea {
 
 button {
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: rgba(135, 117, 255, 0.22);
 }
 
 button:disabled {
@@ -147,7 +149,7 @@ button:disabled {
   padding: 23px 16px;
   display: flex;
   flex-direction: column;
-  z-index: 10;
+  z-index: 30;
 }
 
 .brand {
@@ -232,6 +234,7 @@ button:disabled {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  cursor: pointer;
 }
 
 .delete-button {
@@ -1525,7 +1528,7 @@ button:disabled {
     display: block;
     position: fixed;
     inset: 0;
-    z-index: 9;
+    z-index: 28;
     border: none;
     background: #0009;
   }
