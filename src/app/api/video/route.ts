@@ -3,10 +3,14 @@ import { createClient } from "@supabase/supabase-js";
 import { GoogleGenAI, Type } from "@google/genai";
 import { isUserVideoPro, VIDEO_MONTHLY_PRICE_USD } from "@/lib/billing";
 
+// Allow long GPU video synthesis (Keyframe + Wan 2.2 I2V + Gemini TTS) on Vercel.
+export const maxDuration = 300;
+
 export type VideoScene = {
   label: string;
   camera: string;
   prompt: string;
+  keyframePrompt?: string;
 };
 
 export type VideoClip = {
@@ -21,8 +25,10 @@ export type VideoDirectorPack = {
   totalDuration?: number;
   hook: string;
   motionPrompt: string;
+  keyframePrompt?: string;
   scenes: VideoScene[];
   voiceover: string;
+  spokenDialogue?: string;
   caption: string;
 };
 
@@ -31,6 +37,7 @@ type Message = {
   content: string;
   image?: string;
   video?: string;
+  audio?: string;
   clips?: VideoClip[];
   videoPack?: VideoDirectorPack;
 };
@@ -42,6 +49,15 @@ const LTX_DIMENSIONS: Record<VideoRatio, { height: number; width: number }> = {
   "9:16": { height: 704, width: 512 },
   "1:1": { height: 512, width: 512 },
 };
+
+const ZIMAGE_RESOLUTIONS: Record<VideoRatio, string> = {
+  "16:9": "1280x720 ( 16:9 )",
+  "9:16": "720x1280 ( 9:16 )",
+  "1:1": "1024x1024 ( 1:1 )",
+};
+
+const SHERU_CHARACTER_LORE =
+  "Sheru Bhai — a muscular anthropomorphic white lion humanoid with a full thick white mane, wearing a tailored crisp white luxury suit jacket and matching white trousers over a white t-shirt, dark black sunglasses, layered heavy gold chain necklaces, and a gold luxury wristwatch on his left wrist";
 
 function detectVideoRatio(prompt: string, fallback: VideoRatio): VideoRatio {
   if (
@@ -89,6 +105,73 @@ function parseDataUrl(dataUrl: string) {
   };
 }
 
+function buildFallbackPack(
+  rawPrompt: string,
+  aspectRatio: VideoRatio,
+  totalDuration: number,
+  sceneCount: number
+): VideoDirectorPack {
+  const isGojo = /\bgojo\b/i.test(rawPrompt);
+  const isSheru = /\bsheru|shero\b/i.test(rawPrompt);
+  const isJetOrAirport = /\b(jet|airport|plane|auction)\b/i.test(rawPrompt);
+
+  const keyframePrompt = isGojo
+    ? "Modern 2D MAPPA anime key visual of Satoru Gojo with spiky silver-white hair, round black sunglasses slightly lowered showing glowing neon blue Six Eyes, dark high-collar Jujutsu uniform, raised hand summoning swirling glowing purple Hollow Purple energy inside a dark shrine, ultra-crisp lineart and vibrant cel lighting"
+    : isSheru
+      ? isJetOrAirport
+        ? `Photorealistic 8K cinematic live-action movie still of ${SHERU_CHARACTER_LORE}, standing confidently inside a grand golden-chandelier luxury auction ballroom with a glittering diamond private jet behind him and suited anthropomorphic VIP onlookers watching, dramatic spotlighting, shallow depth of field`
+        : `Photorealistic 8K cinematic live-action movie still of ${SHERU_CHARACTER_LORE}, in a dramatic luxury cinema scene: ${rawPrompt}, moody golden rim lighting, rich atmospheric haze, DSLR 85mm film grain`
+      : `Photorealistic 8K cinematic live-action still depicting ${rawPrompt}, dramatic studio rim lighting, sharp textures, vivid atmosphere, luxury film grading`;
+
+  const motionPrompt = isGojo
+    ? "Satoru Gojo turns smoothly toward the camera as glowing purple Hollow Purple energy erupts and swirls violently around his fingers, silver hair and coat flowing dynamically, smooth dolly-in camera orbit"
+    : isSheru
+      ? `Sheru Bhai the white lion boss in crisp white suit and black sunglasses gestures boldly and speaks with charismatic swagger as suited VIPs react in shock, dramatic chandelier spotlights sweeping behind him, smooth cinematic tracking push`
+      : `Smooth fluid cinematic camera dolly push into ${rawPrompt}, realistic natural motion, subtle atmospheric particles, crisp subject stability`;
+
+  const neededScenes = Math.max(1, sceneCount);
+  const cameras = [
+    "Medium hero push-in + dramatic spotlight",
+    "Dynamic side tracking shot",
+    "Wide luxury reveal + smooth crane orbit",
+    "Low-angle boss slow-motion finale",
+  ];
+  const fallbackScenes: VideoScene[] = Array.from(
+    { length: neededScenes },
+    (_, idx) => {
+      const startSec = idx * 5;
+      const endSec = Math.min(totalDuration, (idx + 1) * 5);
+      return {
+        label: `Scene ${idx + 1} (${startSec}–${endSec > startSec ? endSec : startSec + 5}s)`,
+        camera: cameras[idx % cameras.length],
+        prompt: `${motionPrompt}, continuous shot ${idx + 1}, ${cameras[idx % cameras.length]}`,
+        keyframePrompt: `${keyframePrompt}, shot angle variation ${idx + 1}: ${cameras[idx % cameras.length]}`,
+      };
+    }
+  );
+
+  const spokenDialogue = isSheru
+    ? isJetOrAirport
+      ? "Pura jet, pura airport, aur yeh pura auction aaj se Sheru bhai ka hai!"
+      : "Scene dekho bhai, jahan Sheru bhai khada hota hai wahin se line shuru hoti hai!"
+    : rawPrompt.slice(0, 120);
+
+  return {
+    title: rawPrompt.slice(0, 60) || "AI Video",
+    aspectRatio,
+    totalDuration,
+    hook: `0–3s Hook: Instant cinematic reveal (${totalDuration}s ${aspectRatio}).`,
+    motionPrompt,
+    keyframePrompt,
+    scenes: fallbackScenes,
+    spokenDialogue,
+    voiceover: isSheru
+      ? `"${spokenDialogue}" [SFX: Heavy bass drop + luxury ambience]`
+      : `${spokenDialogue} [SFX: Cinematic whoosh + subtle ambience]`,
+    caption: `${rawPrompt.slice(0, 80)} #ASTRIONAI #GoogleFlow #AIVideo`,
+  };
+}
+
 async function buildDirectorPack(
   rawPrompt: string,
   aspectRatio: VideoRatio,
@@ -97,48 +180,12 @@ async function buildDirectorPack(
   geminiKey: string,
   parsedImage: { mimeType: string; data: string } | null
 ): Promise<VideoDirectorPack> {
-  const isGojo = /\bgojo\b/i.test(rawPrompt);
-  const isSheru = /\bsheru\b/i.test(rawPrompt);
-
-  const defaultMotion = isGojo
-    ? "Dynamic 2D anime action shot of Satoru Gojo with spiky silver hair and black round sunglasses lowered slightly revealing glowing neon blue eyes, swirling glowing purple Hollow Purple energy around his raised hand, dark shrine background, camera smooth orbit and dolly in, crisp cel animation"
-    : isSheru
-      ? "Pixar-style 3D animated confident cool tabby cat Sheru Bhai wearing black sunglasses and a gold chain riding a sporty neon motorbike through vibrant bustling Lahore night market lights, smooth tracking camera shot, comedic heroic energy, crisp lighting"
-      : `Cinematic high-detail smooth motion video of ${rawPrompt}, dynamic camera tracking movement, dramatic studio lighting, crisp fluid animation`;
-
-  const neededScenes = Math.max(3, sceneCount);
-  const fallbackScenes: VideoScene[] = Array.from(
-    { length: neededScenes },
-    (_, idx) => {
-      const startSec = idx * 5;
-      const endSec = Math.min(totalDuration, (idx + 1) * 5);
-      const labels = ["Hook", "Build-up", "Climax", "Finale"];
-      const cameras = [
-        "Fast dolly-in + dramatic rim light",
-        "Dynamic tracking shot with motion blur",
-        "360 orbit camera + intense glowing VFX",
-        "Heroic low-angle slow-motion push",
-      ];
-      return {
-        label: `Scene ${idx + 1} (${startSec}–${endSec > startSec ? endSec : startSec + 5}s ${labels[idx] || "Part"})`,
-        camera: cameras[idx % cameras.length],
-        prompt: `${defaultMotion}, continuous story beat ${idx + 1} of ${neededScenes}, ${cameras[idx % cameras.length]}, ${aspectRatio} framing, crisp fluid motion`,
-      };
-    }
-  );
-
-  const fallbackPack: VideoDirectorPack = {
-    title: rawPrompt.slice(0, 60) || "AI Video",
+  const fallbackPack = buildFallbackPack(
+    rawPrompt,
     aspectRatio,
     totalDuration,
-    hook: `0–3s Hook: Instant dramatic reveal with motion impact and booming bass drop (${totalDuration}s ${aspectRatio}).`,
-    motionPrompt: defaultMotion,
-    scenes: fallbackScenes,
-    voiceover: isSheru
-      ? "VO (Desi swag tone): \"Scene dekho bhai... entry aisi honi chahiye ke sab dekhte reh jayen!\" [SFX: Bass drop + engine rev]"
-      : "VO: Punchy 1-line hook synced with beat drop. [SFX: Whoosh + cinematic boom]",
-    caption: `${rawPrompt.slice(0, 80)} #ASTRIONAI #AIVideo #GoogleFlow #Veo`,
-  };
+    sceneCount
+  );
 
   if (!geminiKey) {
     return fallbackPack;
@@ -159,9 +206,9 @@ async function buildDirectorPack(
       parts.push({ inlineData: parsedImage });
     }
     parts.push({
-      text: `Create a ${totalDuration}-second viral AI Video Director Pack for request: "${rawPrompt}". Target aspect ratio: ${aspectRatio}. Generate ${neededScenes} sequential scenes that continue seamlessly as one story.${
+      text: `Build a ${totalDuration}-second Google Flow / Veo style AI video production plan for user request: "${rawPrompt}". Aspect ratio: ${aspectRatio}. Generate ${Math.max(1, sceneCount)} sequential scenes that continue seamlessly.${
         parsedImage
-          ? " An input reference image is attached — describe the exact subject, outfit, colors, and style from that image inside motionPrompt and every scene prompt so the generated video faithfully animates it."
+          ? " An input reference image is attached — describe the exact subject, outfit, and setting from that image so the video animates it faithfully."
           : ""
       }`,
     });
@@ -173,16 +220,24 @@ async function buildDirectorPack(
             model,
             contents: [{ role: "user", parts }],
             config: {
-              systemInstruction:
-                "You are ASTRION AI Video Director (expert in LTX-Video, Veo, Google Flow, and viral YouTube Shorts / Reels like Sheru Bhai or anime edits). Return strict JSON matching the schema:\n- title: Short catchy title.\n- hook: 1 concise sentence explaining the 0-3s visual hook.\n- motionPrompt: One clean English text-to-video prompt under 55 words describing continuous camera motion, subject action, lighting, and visual style (for anime use 2D MAPPA cel animation; for Sheru Bhai style use Pixar 3D comedic cool anthropomorphic tabby cat Sheru Bhai with sunglasses & gold chain). Never include quotes or on-screen text instructions.\n- scenes: Sequential continuous scene prompts maintaining the SAME character, outfit, and style across all shots so they play back-to-back as one connected story.\n- voiceover: Punchy dialogue/VO + [SFX] cues matching user language (Roman Urdu, Hindi, or English).\n- caption: Viral social caption with 4-6 relevant hashtags.",
-              temperature: 0.65,
-              maxOutputTokens: 1500,
+              systemInstruction: `You are ASTRION AI Film Director matching Google Flow / Veo 3 quality. Return strict JSON:
+- title: Short catchy title.
+- hook: 1 concise sentence explaining the visual hook.
+- keyframePrompt: Ultra-detailed English prompt (under 65 words) for generating a photorealistic 8K cinematic first frame image. CRITICAL CHARACTER RULE: Whenever the prompt mentions Sheru / Sheru Bhai / Shero, depict him EXACTLY as ${SHERU_CHARACTER_LORE} in photorealistic live-action 8K cinema style (NOT a cartoon cat!), optionally accompanied by suited anthropomorphic animals in dramatic luxury lighting. For anime (e.g. Gojo), use crisp modern 2D MAPPA cel animation. For everything else, use photorealistic 8K live-action cinema with DSLR lens detail. Never include text/watermark instructions.
+- motionPrompt: Pure English motion/camera instruction (under 45 words) describing how the subject moves, gestures, speaks, and how the camera moves smoothly without morphing artifacts.
+- scenes: Array of sequential scenes, each with label, camera, prompt (motion direction), and keyframePrompt (visual description keeping the exact same character/outfit in a progressing camera angle).
+- spokenDialogue: 1 natural punchy spoken line (under 20 words, clean plain speech with NO brackets, NO "VO:" prefix, NO "[SFX]" labels) matching user language (Roman Urdu / Hindi for Sheru Bhai or Urdu/Hindi prompts, English for English prompts).
+- voiceover: Formatted dialogue + [SFX] description for display.
+- caption: Short social caption with hashtags.`,
+              temperature: 0.6,
+              maxOutputTokens: 1600,
               responseMimeType: "application/json",
               responseSchema: {
                 type: Type.OBJECT,
                 properties: {
                   title: { type: Type.STRING },
                   hook: { type: Type.STRING },
+                  keyframePrompt: { type: Type.STRING },
                   motionPrompt: { type: Type.STRING },
                   scenes: {
                     type: Type.ARRAY,
@@ -192,18 +247,22 @@ async function buildDirectorPack(
                         label: { type: Type.STRING },
                         camera: { type: Type.STRING },
                         prompt: { type: Type.STRING },
+                        keyframePrompt: { type: Type.STRING },
                       },
-                      required: ["label", "camera", "prompt"],
+                      required: ["label", "camera", "prompt", "keyframePrompt"],
                     },
                   },
+                  spokenDialogue: { type: Type.STRING },
                   voiceover: { type: Type.STRING },
                   caption: { type: Type.STRING },
                 },
                 required: [
                   "title",
                   "hook",
+                  "keyframePrompt",
                   "motionPrompt",
                   "scenes",
+                  "spokenDialogue",
                   "voiceover",
                   "caption",
                 ],
@@ -218,28 +277,47 @@ async function buildDirectorPack(
         const rawJson = result.text?.trim();
         if (!rawJson) continue;
         const parsed = JSON.parse(rawJson) as Partial<VideoDirectorPack>;
-        const parsedScenes =
+        const needed = Math.max(1, sceneCount);
+        const parsedScenes: VideoScene[] =
           Array.isArray(parsed.scenes) && parsed.scenes.length > 0
             ? parsed.scenes.slice(0, 4).map((s, idx) => ({
                 label: String(s.label || `Scene ${idx + 1}`).trim(),
                 camera: String(s.camera || "Cinematic motion").trim(),
-                prompt: String(s.prompt || fallbackPack.motionPrompt).trim(),
+                prompt: String(
+                  s.prompt || parsed.motionPrompt || fallbackPack.motionPrompt
+                ).trim(),
+                keyframePrompt: String(
+                  s.keyframePrompt ||
+                    parsed.keyframePrompt ||
+                    fallbackPack.keyframePrompt
+                ).trim(),
               }))
             : [];
 
-        while (parsedScenes.length < neededScenes) {
-          parsedScenes.push(fallbackScenes[parsedScenes.length]);
+        while (parsedScenes.length < needed) {
+          parsedScenes.push(fallbackPack.scenes[parsedScenes.length] || fallbackPack.scenes[0]);
         }
+
+        const cleanSpoken = String(
+          parsed.spokenDialogue || fallbackPack.spokenDialogue || ""
+        )
+          .replace(/\[[^\]]*\]/g, "")
+          .replace(/^(VO|Voiceover)\s*[:\-]\s*/i, "")
+          .trim();
 
         return {
           title: String(parsed.title || fallbackPack.title).trim(),
           aspectRatio,
           totalDuration,
           hook: String(parsed.hook || fallbackPack.hook).trim(),
+          keyframePrompt: String(
+            parsed.keyframePrompt || fallbackPack.keyframePrompt
+          ).trim(),
           motionPrompt: String(
             parsed.motionPrompt || fallbackPack.motionPrompt
           ).trim(),
           scenes: parsedScenes,
+          spokenDialogue: cleanSpoken,
           voiceover: String(parsed.voiceover || fallbackPack.voiceover).trim(),
           caption: String(parsed.caption || fallbackPack.caption).trim(),
         };
@@ -254,6 +332,152 @@ async function buildDirectorPack(
   return fallbackPack;
 }
 
+async function generateGeminiTtsAudio(
+  spokenText: string,
+  geminiKey: string
+): Promise<string | null> {
+  const cleanText = spokenText.replace(/\[[^\]]*\]/g, "").trim();
+  if (!geminiKey || !cleanText) return null;
+
+  const ttsPrompt = `Speak this line aloud in a deep, bold, charismatic cinema boss voice with crisp pacing and zero extra commentary: ${cleanText}`;
+  for (const model of [
+    "gemini-3.8-flash-tts",
+    "gemini-3.1-flash-tts-preview",
+    "gemini-2.5-flash-preview-tts",
+  ]) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+          geminiKey
+        )}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: ttsPrompt }] }],
+            generationConfig: { responseModalities: ["AUDIO"] },
+          }),
+          signal: AbortSignal.timeout(12_000),
+        }
+      );
+
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        candidates?: Array<{
+          content?: {
+            parts?: Array<{
+              inlineData?: { mimeType?: string; data?: string };
+            }>;
+          };
+        }>;
+      };
+      const part = json.candidates?.[0]?.content?.parts?.find(
+        (p) => p.inlineData?.data
+      );
+      if (!part?.inlineData?.data) continue;
+      // Keep audio lightweight (< 1.1 MB base64) so Supabase saves cleanly.
+      if (part.inlineData.data.length > 1_100_000) continue;
+      const mime = part.inlineData.mimeType || "audio/wav";
+      return `data:${mime};base64,${part.inlineData.data}`;
+    } catch (err) {
+      console.warn(`TTS model ${model} failed:`, err);
+    }
+  }
+  return null;
+}
+
+async function generateKeyframeUrl(
+  prompt: string,
+  aspectRatio: VideoRatio,
+  hfToken?: string
+): Promise<string | null> {
+  const spaceBase = "https://tongyi-mai-z-image-turbo.hf.space";
+  const attempt = async (token?: string) => {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    const startRes = await fetch(`${spaceBase}/gradio_api/call/generate`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        data: [prompt, ZIMAGE_RESOLUTIONS[aspectRatio], 42, 9, 3, true, []],
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!startRes.ok) {
+      throw new Error(`Z-Image-Turbo init HTTP ${startRes.status}`);
+    }
+    const { event_id } = (await startRes.json()) as { event_id?: string };
+    if (!event_id) {
+      throw new Error("Z-Image-Turbo missing event_id");
+    }
+    const resultRes = await fetch(
+      `${spaceBase}/gradio_api/call/generate/${event_id}`,
+      {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        signal: AbortSignal.timeout(35_000),
+      }
+    );
+    if (!resultRes.ok) {
+      throw new Error(`Z-Image-Turbo stream HTTP ${resultRes.status}`);
+    }
+    const sse = await resultRes.text();
+    const match = sse.match(/"url":\s*"([^"]+)"/);
+    return match?.[1] || null;
+  };
+
+  try {
+    const url = await attempt(undefined);
+    if (url) return url;
+  } catch (err) {
+    console.warn("Keyframe anonymous Z-Image failed:", err);
+  }
+  if (hfToken) {
+    try {
+      return await attempt(hfToken);
+    } catch (err) {
+      console.warn("Keyframe auth Z-Image failed:", err);
+    }
+  }
+  return null;
+}
+
+async function resolveImageBytes(
+  keyframeUrl: string,
+  imageDataUrl: string,
+  hfToken?: string
+): Promise<{ buffer: Buffer; mimeType: string } | null> {
+  if (imageDataUrl) {
+    const parsed = parseDataUrl(imageDataUrl);
+    if (parsed) {
+      return {
+        buffer: Buffer.from(parsed.data, "base64"),
+        mimeType: parsed.mimeType,
+      };
+    }
+  }
+
+  if (keyframeUrl && keyframeUrl.startsWith("https://")) {
+    const res = await fetch(keyframeUrl, {
+      headers:
+        hfToken && keyframeUrl.includes(".hf.space")
+          ? { Authorization: `Bearer ${hfToken}` }
+          : undefined,
+      signal: AbortSignal.timeout(18_000),
+    });
+    if (res.ok) {
+      return {
+        buffer: Buffer.from(await res.arrayBuffer()),
+        mimeType: res.headers.get("content-type") || "image/png",
+      };
+    }
+  }
+  return null;
+}
+
 async function fetchVideoAsResult(
   videoUrl: string,
   provider: string,
@@ -261,7 +485,7 @@ async function fetchVideoAsResult(
 ): Promise<{ video: string; provider: string }> {
   const res = await fetch(videoUrl, {
     headers,
-    signal: AbortSignal.timeout(20_000),
+    signal: AbortSignal.timeout(25_000),
   });
   if (!res.ok) {
     throw new Error(`Could not download generated video (${res.status}).`);
@@ -276,8 +500,7 @@ async function fetchVideoAsResult(
   }
 
   const buffer = Buffer.from(await res.arrayBuffer());
-  // Store clips (< 2 MB) directly as data URLs so they persist permanently in Supabase.
-  if (buffer.length > 0 && buffer.length <= 2_000_000) {
+  if (buffer.length > 0 && buffer.length <= 2_200_000) {
     const mime = contentType.startsWith("video/") ? contentType : "video/mp4";
     return {
       video: `data:${mime};base64,${buffer.toString("base64")}`,
@@ -286,6 +509,148 @@ async function fetchVideoAsResult(
   }
 
   return { video: videoUrl, provider };
+}
+
+async function uploadGradioImage(
+  spaceBase: string,
+  imageBuffer: Buffer,
+  mimeType: string,
+  hfToken?: string
+) {
+  const ext = mimeType.includes("png")
+    ? "png"
+    : mimeType.includes("webp")
+      ? "webp"
+      : "jpg";
+  const form = new FormData();
+  form.append(
+    "files",
+    new Blob([new Uint8Array(imageBuffer)], { type: mimeType }),
+    `keyframe.${ext}`
+  );
+
+  const upRes = await fetch(`${spaceBase}/gradio_api/upload`, {
+    method: "POST",
+    headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : undefined,
+    body: form,
+    signal: AbortSignal.timeout(18_000),
+  });
+  if (!upRes.ok) {
+    throw new Error(`Gradio upload failed HTTP ${upRes.status}`);
+  }
+  const uploaded = (await upRes.json()) as string[];
+  if (!uploaded?.[0]) {
+    throw new Error("Gradio upload returned no file path.");
+  }
+  return {
+    path: uploaded[0],
+    url: `${spaceBase}/gradio_api/file=${uploaded[0]}`,
+    orig_name: `keyframe.${ext}`,
+    mime_type: mimeType,
+    size: imageBuffer.length,
+    is_stream: false,
+    meta: { _type: "gradio.FileData" },
+  };
+}
+
+async function generateWithWan22(
+  spaceBase: string,
+  endpoint: string,
+  prompt: string,
+  imageBuffer: Buffer,
+  mimeType: string,
+  clipDurationSec: number,
+  isR3gmVariant: boolean,
+  hfToken?: string
+): Promise<{ video: string; provider: string }> {
+  const fileObj = await uploadGradioImage(
+    spaceBase,
+    imageBuffer,
+    mimeType,
+    hfToken
+  );
+  const safeDur = Math.min(5, Math.max(2, clipDurationSec));
+  const negativePrompt =
+    "blurry, distorted face, extra limbs, static frame, jittery, morphing, watermark, text, subtitles, worst quality, low resolution";
+
+  const payloadData = isR3gmVariant
+    ? [
+        fileObj,
+        null,
+        prompt,
+        4,
+        negativePrompt,
+        safeDur,
+        1,
+        1,
+        Math.floor(Math.random() * 1_000_000),
+        true,
+        6,
+        "UniPCMultistep",
+        3,
+        16,
+        true,
+        false,
+        false,
+      ]
+    : [
+        fileObj,
+        prompt,
+        4,
+        negativePrompt,
+        safeDur,
+        1,
+        1,
+        Math.floor(Math.random() * 1_000_000),
+        true,
+      ];
+
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (hfToken) {
+    headers.Authorization = `Bearer ${hfToken}`;
+  }
+
+  const startRes = await fetch(`${spaceBase}/gradio_api/call/${endpoint}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ data: payloadData }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!startRes.ok) {
+    throw new Error(`Wan 2.2 init HTTP ${startRes.status}`);
+  }
+  const { event_id } = (await startRes.json()) as { event_id?: string };
+  if (!event_id) {
+    throw new Error("Wan 2.2 returned no event_id.");
+  }
+
+  const resultRes = await fetch(
+    `${spaceBase}/gradio_api/call/${endpoint}/${event_id}`,
+    {
+      headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : undefined,
+      signal: AbortSignal.timeout(110_000),
+    }
+  );
+  if (!resultRes.ok) {
+    throw new Error(`Wan 2.2 stream HTTP ${resultRes.status}`);
+  }
+
+  const sse = await resultRes.text();
+  if (sse.includes("event: error")) {
+    throw new Error("Wan 2.2 inference/quota error.");
+  }
+
+  const urlMatch = sse.match(/"url":\s*"([^"]+)"/);
+  const videoUrl = urlMatch?.[1];
+  if (!videoUrl) {
+    throw new Error("Wan 2.2 returned no video URL.");
+  }
+
+  return fetchVideoAsResult(
+    videoUrl,
+    isR3gmVariant ? "hf-space:wan2.2-r3gm" : "hf-space:wan2.2-faster",
+    hfToken ? { Authorization: `Bearer ${hfToken}` } : undefined
+  );
 }
 
 async function generateWithLtxSpace(
@@ -339,7 +704,7 @@ async function generateWithLtxSpace(
     `${spaceBase}/gradio_api/call/text_to_video/${startData.event_id}`,
     {
       headers: authHeaders,
-      signal: AbortSignal.timeout(48_000),
+      signal: AbortSignal.timeout(55_000),
     }
   );
 
@@ -385,16 +750,19 @@ async function generateWithPollinationsVideo(
 }
 
 async function renderClip(
-  prompt: string,
+  motionPrompt: string,
+  keyframePrompt: string,
   aspectRatio: VideoRatio,
   clipDurationSec: number,
   hfToken: string,
-  pollinationsKey: string
+  pollinationsKey: string,
+  keyframeUrl: string,
+  imageData: string
 ): Promise<{ video: string; provider: string } | null> {
   if (pollinationsKey) {
     try {
       return await generateWithPollinationsVideo(
-        prompt,
+        motionPrompt,
         aspectRatio,
         clipDurationSec,
         pollinationsKey
@@ -404,35 +772,68 @@ async function renderClip(
     }
   }
 
+  // Primary Google-Flow-grade path: Crisp Keyframe -> Wan 2.2 AOTI I2V.
+  let img = await resolveImageBytes(keyframeUrl, imageData, hfToken);
+  if (!img && keyframePrompt) {
+    const freshUrl = await generateKeyframeUrl(
+      keyframePrompt,
+      aspectRatio,
+      hfToken
+    );
+    if (freshUrl) {
+      img = await resolveImageBytes(freshUrl, "", hfToken);
+    }
+  }
+
+  if (img) {
+    for (const [space, r3gm] of [
+      ["https://zerogpu-aoti-wan2-2-fp8da-aoti-faster.hf.space", false],
+      ["https://r3gm-wan2-2-fp8da-aoti-preview.hf.space", true],
+    ] as const) {
+      // Try anonymous public ZeroGPU first, then HF token if needed.
+      for (const tok of [undefined, hfToken || undefined]) {
+        if (tok === undefined && space === undefined) continue;
+        try {
+          return await generateWithWan22(
+            space,
+            "generate_video",
+            motionPrompt,
+            img.buffer,
+            img.mimeType,
+            clipDurationSec,
+            r3gm,
+            tok
+          );
+        } catch (err) {
+          console.warn(
+            `Wan 2.2 (${space}, auth=${Boolean(tok)}) failed:`,
+            err
+          );
+          if (!hfToken) break;
+        }
+      }
+    }
+  }
+
+  // Final fallback: LTX-Video T2V.
   try {
-    return await generateWithLtxSpace(prompt, aspectRatio, clipDurationSec);
+    return await generateWithLtxSpace(
+      keyframePrompt || motionPrompt,
+      aspectRatio,
+      clipDurationSec
+    );
   } catch (err) {
-    console.warn("LTX-Video anonymous failed, trying fallback:", err);
+    console.warn("LTX-Video anonymous failed:", err);
     if (hfToken) {
       try {
         return await generateWithLtxSpace(
-          prompt,
+          keyframePrompt || motionPrompt,
           aspectRatio,
           clipDurationSec,
           hfToken
         );
       } catch (authErr) {
         console.warn("LTX-Video HF token fallback failed:", authErr);
-      }
-    }
-    // Retry at 3s or 2s if a 5s clip hit GPU memory/timeout.
-    if (clipDurationSec > 3) {
-      try {
-        return await generateWithLtxSpace(prompt, aspectRatio, 3);
-      } catch (retryErr) {
-        console.warn("LTX-Video 3s retry failed:", retryErr);
-      }
-    }
-    if (clipDurationSec > 2) {
-      try {
-        return await generateWithLtxSpace(prompt, aspectRatio, 2);
-      } catch (retry2Err) {
-        console.warn("LTX-Video 2s retry failed:", retry2Err);
       }
     }
   }
@@ -462,12 +863,23 @@ export async function POST(request: NextRequest) {
     const rawPrompt = String(body.prompt || "").trim();
     const chatId = body.chatId ? String(body.chatId) : null;
     const imageData = typeof body.imageData === "string" ? body.imageData : "";
+    const keyframeUrlInput =
+      typeof body.keyframeUrl === "string" ? body.keyframeUrl.trim() : "";
+    const stage =
+      body.stage === "prepare" || body.stage === "render"
+        ? (body.stage as "prepare" | "render")
+        : body.extendScene
+          ? "render"
+          : "full";
     const sceneIndex = Number.isInteger(body.sceneIndex)
       ? Math.max(0, Math.min(3, Number(body.sceneIndex)))
       : 0;
-    const isExtendScene = Boolean(body.extendScene && chatId && sceneIndex > 0);
     const clipPromptOverride =
       typeof body.clipPrompt === "string" ? body.clipPrompt.trim() : "";
+    const keyframePromptOverride =
+      typeof body.keyframePrompt === "string"
+        ? body.keyframePrompt.trim()
+        : "";
     const sceneLabelOverride =
       typeof body.sceneLabel === "string" ? body.sceneLabel.trim() : "";
 
@@ -482,16 +894,23 @@ export async function POST(request: NextRequest) {
       20,
       Math.max(1, Math.round(Number(body.duration) || 5))
     );
-    const totalDuration = isExtendScene
-      ? requestedDuration
-      : detectDurationSeconds(rawPrompt, requestedDuration);
+    const totalDuration =
+      stage === "render"
+        ? requestedDuration
+        : detectDurationSeconds(rawPrompt, requestedDuration);
     const sceneCount = Math.min(4, Math.max(1, Math.ceil(totalDuration / 5)));
-    const clipDuration =
-      sceneIndex === sceneCount - 1
+    const clipDuration = Math.min(
+      5,
+      Math.max(1, Number(body.clipDuration) || (sceneIndex === sceneCount - 1
         ? Math.max(1, totalDuration - sceneIndex * 5)
-        : Math.min(5, totalDuration);
+        : Math.min(5, totalDuration)))
+    );
 
-    if ((!rawPrompt && !imageData && !clipPromptOverride) || rawPrompt.length > 2000) {
+    if (
+      stage !== "render" &&
+      (!rawPrompt && !imageData && !clipPromptOverride) ||
+      rawPrompt.length > 2000
+    ) {
       return errorResponse("Video prompt must be 1–2000 characters.", 400);
     }
 
@@ -534,20 +953,24 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const quotaPromise = supabase.rpc("consume_ai_request");
-    const conversationPromise = chatId
-      ? supabase
-          .from("conversations")
-          .select("id, messages")
-          .eq("id", chatId)
-          .eq("user_id", authData.user.id)
-          .maybeSingle()
-      : Promise.resolve({ data: null, error: null });
-
+    // Consume rate-limit once per video job (prepare/full), not on scene chunks.
+    const shouldConsumeQuota = stage !== "render";
     const [
       { data: allowed, error: quotaError },
       { data: conversation, error: conversationError },
-    ] = await Promise.all([quotaPromise, conversationPromise]);
+    ] = await Promise.all([
+      shouldConsumeQuota
+        ? supabase.rpc("consume_ai_request")
+        : Promise.resolve({ data: true, error: null }),
+      chatId
+        ? supabase
+            .from("conversations")
+            .select("id, messages")
+            .eq("id", chatId)
+            .eq("user_id", authData.user.id)
+            .maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
+    ]);
 
     if (quotaError) {
       console.error("Video rate limit RPC error:", quotaError);
@@ -584,27 +1007,114 @@ export async function POST(request: NextRequest) {
       process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY || "";
     const pollinationsKey = process.env.POLLINATIONS_API_KEY || "";
 
-    // Branch A: Appending subsequent scene clip (Scene 2..4) for 6s–20s videos.
-    if (isExtendScene) {
+    // STAGE 1: PREPARE (Google Flow Director Pack + Crisp Keyframe + Gemini TTS Voiceover).
+    if (stage === "prepare") {
+      const directorPack = await buildDirectorPack(
+        prompt,
+        aspectRatio,
+        totalDuration,
+        sceneCount,
+        geminiKey,
+        parsedImage
+      );
+
+      const firstKeyframePrompt =
+        directorPack.scenes[0]?.keyframePrompt ||
+        directorPack.keyframePrompt ||
+        prompt;
+
+      const [keyframeUrl, audioUrl] = await Promise.all([
+        parsedImage
+          ? Promise.resolve(null)
+          : generateKeyframeUrl(firstKeyframePrompt, aspectRatio, hfToken),
+        generateGeminiTtsAudio(
+          directorPack.spokenDialogue || directorPack.voiceover || prompt,
+          geminiKey
+        ),
+      ]);
+
+      const newHistory: Message[] = [
+        ...history,
+        {
+          role: "user",
+          content: `[Video · ${totalDuration}s] ${prompt}`,
+          ...(imageData ? { image: imageData } : {}),
+        },
+        {
+          role: "assistant",
+          content: `Creating ${totalDuration}s AI Video (${aspectRatio}): ${directorPack.title}...`,
+          ...(audioUrl ? { audio: audioUrl } : {}),
+          clips: [],
+          videoPack: directorPack,
+        },
+      ];
+
+      let savedChatId = chatId;
+      if (savedChatId) {
+        const { error } = await supabase
+          .from("conversations")
+          .update({
+            messages: newHistory,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", savedChatId)
+          .eq("user_id", authData.user.id);
+        if (error) {
+          console.error(error);
+          return errorResponse("Could not prepare video session.", 500);
+        }
+      } else {
+        const { data, error } = await supabase
+          .from("conversations")
+          .insert({
+            user_id: authData.user.id,
+            title: `🎬 ${directorPack.title.slice(0, 65)}`,
+            messages: newHistory,
+          })
+          .select("id")
+          .single();
+        if (error || !data) {
+          console.error(error);
+          return errorResponse("Could not create conversation.", 500);
+        }
+        savedChatId = data.id;
+      }
+
+      return NextResponse.json({
+        success: true,
+        chatId: savedChatId,
+        videoPack: directorPack,
+        keyframeUrl,
+        audioUrl,
+        totalDuration,
+        sceneCount,
+      });
+    }
+
+    // STAGE 2: RENDER SCENE CLIP (Wan 2.2 Image-to-Video + Fallbacks) into existing chat message.
+    if (stage === "render" && chatId) {
       const clipRes = await renderClip(
         clipPromptOverride || prompt,
+        keyframePromptOverride || prompt,
         aspectRatio,
-        Math.min(5, Math.max(1, Number(body.clipDuration) || 5)),
+        clipDuration,
         hfToken,
-        pollinationsKey
+        pollinationsKey,
+        keyframeUrlInput,
+        imageData
       );
 
       if (!clipRes) {
         return errorResponse(
-          "Could not render next scene clip right now.",
+          "Video GPU is busy right now. Please tap Regenerate Video.",
           502
         );
       }
 
       const newClip: VideoClip = {
         url: clipRes.video,
-        duration: Math.min(5, Math.max(1, Number(body.clipDuration) || 5)),
-        label: sceneLabelOverride || `Scene ${sceneIndex + 1}`,
+        duration: clipDuration,
+        label: sceneLabelOverride || `Scene ${sceneIndex + 1} (${clipDuration}s)`,
       };
 
       const updatedHistory = [...history];
@@ -613,11 +1123,14 @@ export async function POST(request: NextRequest) {
         const existingClips: VideoClip[] = Array.isArray(lastMsg.clips)
           ? lastMsg.clips
           : lastMsg.video
-            ? [{ url: lastMsg.video, duration: 5, label: "Scene 1" }]
+            ? [{ url: lastMsg.video, duration: clipDuration, label: "Scene 1" }]
             : [];
         const nextClips = [...existingClips, newClip];
+        const title = lastMsg.videoPack?.title || prompt;
         updatedHistory[updatedHistory.length - 1] = {
           ...lastMsg,
+          content: `AI Video (${totalDuration}s · ${aspectRatio}) ready: ${title}`,
+          video: nextClips[0]?.url || clipRes.video,
           clips: nextClips,
         };
 
@@ -633,6 +1146,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({
           success: true,
           chatId,
+          video: nextClips[0]?.url || clipRes.video,
           clip: newClip,
           clips: nextClips,
           provider: clipRes.provider,
@@ -642,7 +1156,7 @@ export async function POST(request: NextRequest) {
       return errorResponse("Could not attach scene clip.", 400);
     }
 
-    // Branch B: Initial video generation (Director Pack + Scene 1 clip).
+    // LEGACY FULL SINGLE-CALL FALLBACK: Director Pack + Keyframe + TTS + Scene 1 Clip.
     const directorPack = await buildDirectorPack(
       prompt,
       aspectRatio,
@@ -652,17 +1166,32 @@ export async function POST(request: NextRequest) {
       parsedImage
     );
 
-    const firstPrompt =
-      sceneCount > 1 && directorPack.scenes[0]?.prompt
-        ? directorPack.scenes[0].prompt
-        : directorPack.motionPrompt;
+    const firstMotionPrompt =
+      directorPack.scenes[0]?.prompt || directorPack.motionPrompt;
+    const firstKeyframePrompt =
+      directorPack.scenes[0]?.keyframePrompt ||
+      directorPack.keyframePrompt ||
+      prompt;
+
+    const [keyframeUrl, audioUrl] = await Promise.all([
+      parsedImage
+        ? Promise.resolve(null)
+        : generateKeyframeUrl(firstKeyframePrompt, aspectRatio, hfToken),
+      generateGeminiTtsAudio(
+        directorPack.spokenDialogue || directorPack.voiceover || prompt,
+        geminiKey
+      ),
+    ]);
 
     const generated = await renderClip(
-      firstPrompt,
+      firstMotionPrompt,
+      firstKeyframePrompt,
       aspectRatio,
       clipDuration,
       hfToken,
-      pollinationsKey
+      pollinationsKey,
+      keyframeUrl || "",
+      imageData
     );
 
     const initialClips: VideoClip[] = generated
@@ -672,14 +1201,16 @@ export async function POST(request: NextRequest) {
             duration: clipDuration,
             label:
               directorPack.scenes[0]?.label ||
-              (sceneCount > 1 ? `Scene 1 (${clipDuration}s)` : `${clipDuration}s Video`),
+              (sceneCount > 1
+                ? `Scene 1 (${clipDuration}s)`
+                : `${clipDuration}s Video`),
           },
         ]
       : [];
 
     const summary = generated
       ? `AI Video (${totalDuration}s · ${aspectRatio}) ready: ${directorPack.title}`
-      : `AI Video Director Pack (${totalDuration}s) ready for "${directorPack.title}" (GPU video server busy — tap Regenerate Video or copy Google Flow / Veo scenes below)`;
+      : `Could not finish video GPU render right now — tap Regenerate Video to retry`;
 
     const newHistory: Message[] = [
       ...history,
@@ -692,6 +1223,7 @@ export async function POST(request: NextRequest) {
         role: "assistant",
         content: summary,
         ...(generated ? { video: generated.video, clips: initialClips } : {}),
+        ...(audioUrl ? { audio: audioUrl } : {}),
         videoPack: directorPack,
       },
     ];
@@ -734,6 +1266,7 @@ export async function POST(request: NextRequest) {
       success: true,
       chatId: savedChatId,
       video: generated?.video || null,
+      audioUrl,
       clips: initialClips,
       totalDuration,
       sceneCount,

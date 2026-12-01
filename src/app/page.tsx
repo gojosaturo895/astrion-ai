@@ -28,6 +28,7 @@ type VideoScene = {
   label: string;
   camera: string;
   prompt: string;
+  keyframePrompt?: string;
 };
 
 type VideoClip = {
@@ -42,8 +43,10 @@ type VideoDirectorPack = {
   totalDuration?: number;
   hook: string;
   motionPrompt: string;
+  keyframePrompt?: string;
   scenes: VideoScene[];
   voiceover: string;
+  spokenDialogue?: string;
   caption: string;
 };
 
@@ -53,6 +56,8 @@ type Message = {
   image?: string;
   mcqs?: McqQuiz;
   video?: string;
+  audio?: string;
+  keyframe?: string;
   clips?: VideoClip[];
   videoPack?: VideoDirectorPack;
 };
@@ -140,29 +145,43 @@ function isMcqIntent(text: string): boolean {
 function isVideoIntent(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
-  if (/^(how|what|why|when|who|explain|tell me about)\b/i.test(trimmed)) {
+  if (/^(what\s+is|what\s+are|explain|define|difference\s+between)\b/i.test(trimmed)) {
     return false;
   }
-  // Route explicit text-prompt / script requests to chat instead of GPU video generation.
+  // Only route to text chat if the user explicitly wants ONLY a written prompt/script (not an actual AI video).
+  const explicitlyTextPromptOnly =
+    /\b(only\s+prompt|sirf\s+prompt|write\s+(me\s+)?(a\s+|an\s+)?(text\s+)?(prompts?|scripts?)|prompts?\s+(likh|batao|suggest|do\s+google\s+flow\s+ke\s+liye))\b/i.test(
+      trimmed
+    ) && !/\b(ai\s+video|video\s+(banao|bana|create|generate|do|chiya|chahiye))\b/i.test(trimmed);
+  if (explicitlyTextPromptOnly) {
+    return false;
+  }
+
+  // Match any natural English/Roman Urdu command asking for an AI video, Short, Reel, animation, or Google Flow clip.
+  const mentionsVideoMedia =
+    /\b(ai\s*videos?|videos?|vdo|shorts?|reels?|animation|animate|clip|google\s*flow)\b/i.test(
+      trimmed
+    );
+  const mentionsVideoVerb =
+    /\b(make|create|generate|render|animate|turn|give|send|build|banao|bnao|banado|bana\s*do|bana\s*ka\s*do|banaye|do|dedo|de\s*do|dikhao|dikha\s*do|chahiye|chiya|chaye|jaisa|ja\s*sa|jesi)\b/i.test(
+      trimmed
+    );
+
+  if (mentionsVideoMedia && (mentionsVideoVerb || /\b\d{1,2}\s*s(ec)?\b/i.test(trimmed))) {
+    return true;
+  }
+  // Direct requests like "sheru bhai ai video", "gojo fight video", or "<scene> video/reels/shorts"
   if (
-    /\b(prompts?|scripts?|ideas?|titles?|captions?|hashtags?|story)\b/i.test(
-      trimmed
-    ) &&
-    /\b(write|give|likh|batao|suggest)\b/i.test(trimmed)
+    /\b(ai\s+video|video\s+of|ki\s+video|ka\s+video)\b/i.test(trimmed) ||
+    (mentionsVideoMedia &&
+      !/\b(error|bug|fix|code|api|download|upload|link|format|size|compress|convert)\b/i.test(
+        trimmed
+      ) &&
+      trimmed.split(/\s+/).length <= 35)
   ) {
-    return false;
+    return true;
   }
-  if (/\bprompts?\b/i.test(trimmed)) {
-    return false;
-  }
-  return (
-    /\b(ai\s+videos?|videos?|shorts?|reels?|animation|animate|clip)\b/i.test(
-      trimmed
-    ) &&
-    /\b(make|create|generate|render|animate|banao|bnao|banado|bana\s+do|dikhao|turn)\b/i.test(
-      trimmed
-    )
-  );
+  return false;
 }
 
 function isImageIntent(text: string): boolean {
@@ -640,6 +659,8 @@ function GeneratedImageCard({
 
 function GeneratedVideoCard({
   video,
+  audio,
+  keyframe,
   clips,
   pack,
   index,
@@ -647,6 +668,8 @@ function GeneratedVideoCard({
   disabled,
 }: {
   video?: string;
+  audio?: string;
+  keyframe?: string;
   clips?: VideoClip[];
   pack?: VideoDirectorPack;
   index: number;
@@ -668,8 +691,11 @@ function GeneratedVideoCard({
   }, [clips, video, pack?.totalDuration]);
 
   const [activeClipIndex, setActiveClipIndex] = useState(0);
-  const [showPack, setShowPack] = useState(effectiveClips.length === 0);
+  const [showPack, setShowPack] = useState(false);
   const [copiedScene, setCopiedScene] = useState<string | null>(null);
+  const [voiceMuted, setVoiceMuted] = useState(true);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const safeIdx =
     effectiveClips.length > 0
@@ -678,25 +704,67 @@ function GeneratedVideoCard({
   const activeClip = effectiveClips[safeIdx];
   const totalSec = effectiveClips.reduce((acc, c) => acc + c.duration, 0);
 
+  function toggleVoiceover() {
+    const el = audioRef.current;
+    const vid = videoRef.current;
+    if (!el) return;
+    if (voiceMuted) {
+      setVoiceMuted(false);
+      el.currentTime = 0;
+      if (vid && vid.paused) {
+        void vid.play().catch(() => null);
+      }
+      void el.play().catch(() => null);
+    } else {
+      setVoiceMuted(true);
+      el.pause();
+    }
+  }
+
   return (
     <div className="generated-video-wrap">
       {activeClip ? (
         <div className="multi-video-player">
-          <video
-            key={`${safeIdx}-${activeClip.url.slice(-24)}`}
-            src={activeClip.url}
-            controls
-            autoPlay
-            loop={effectiveClips.length === 1}
-            muted
-            playsInline
-            onEnded={() => {
-              if (effectiveClips.length > 1) {
-                setActiveClipIndex((prev) => (prev + 1) % effectiveClips.length);
-              }
-            }}
-            className="generated-video"
-          />
+          <div className="video-stage-wrap">
+            <video
+              ref={videoRef}
+              key={`${safeIdx}-${activeClip.url.slice(-24)}`}
+              src={activeClip.url}
+              controls
+              autoPlay
+              loop={effectiveClips.length === 1}
+              muted
+              playsInline
+              onPlay={() => {
+                if (!voiceMuted && audioRef.current) {
+                  void audioRef.current.play().catch(() => null);
+                }
+              }}
+              onPause={() => {
+                if (audioRef.current) {
+                  audioRef.current.pause();
+                }
+              }}
+              onEnded={() => {
+                if (effectiveClips.length > 1) {
+                  setActiveClipIndex((prev) => (prev + 1) % effectiveClips.length);
+                }
+              }}
+              className="generated-video"
+            />
+            {audio && (
+              <>
+                <audio ref={audioRef} src={audio} preload="auto" />
+                <button
+                  type="button"
+                  className={`voice-overlay-btn ${!voiceMuted ? "unmuted" : ""}`}
+                  onClick={toggleVoiceover}
+                >
+                  {voiceMuted ? "🔇 Tap for AI Voice" : "🔊 AI Voice On"}
+                </button>
+              </>
+            )}
+          </div>
           {effectiveClips.length > 1 && (
             <div className="clip-timeline-bar">
               <span className="clip-timeline-total">
@@ -717,9 +785,14 @@ function GeneratedVideoCard({
             </div>
           )}
         </div>
+      ) : keyframe && disabled ? (
+        <div className="video-keyframe-preview">
+          <img src={keyframe} alt={pack?.title || "Video keyframe"} className="generated-video" />
+          <span className="video-rendering-badge">🎬 Animating Scene 1...</span>
+        </div>
       ) : (
         <div className="image-fallback-note">
-          Free GPU video queue is busy right now. Copy the Google Flow / Veo scenes below or tap Regenerate Video.
+          Video GPU queue is busy right now. Tap Regenerate Video to render again.
         </div>
       )}
 
@@ -751,7 +824,7 @@ function GeneratedVideoCard({
             className="download-image-btn"
             onClick={() => setShowPack((prev) => !prev)}
           >
-            {showPack ? "Hide Flow / Veo Pack" : "🎬 Google Flow / Veo Pack"}
+            {showPack ? "Hide Prompts" : "🎬 Scenes & Voiceover"}
           </button>
         )}
       </div>
@@ -1292,7 +1365,7 @@ export default function Home() {
     }
   }
 
-  // Generate an AI video (1s-20s) + Google Flow/Veo Director Pack via /api/video.
+  // Generate an AI video (1s-20s) via 2-stage Google Flow pipeline: Prepare (Keyframe + Voiceover) -> Render Scene 1..N (Wan 2.2 I2V).
   async function generateVideo(
     text?: string,
     imageOverride?: string | null,
@@ -1326,11 +1399,7 @@ export default function Home() {
       },
     ]);
     setLoadingKind("video");
-    setVideoProgressText(
-      chosenDur > 5
-        ? `Rendering Scene 1 (${Math.min(5, chosenDur)}s of ${chosenDur}s)...`
-        : `Rendering ${chosenDur}s AI video...`
-    );
+    setVideoProgressText("Creating Google Flow keyframe & AI voiceover...");
     setLoading(true);
     setStreaming(false);
 
@@ -1347,7 +1416,8 @@ export default function Home() {
 
       const accessToken = sessionData.session.access_token;
 
-      const response = await fetch("/api/video", {
+      // Stage 1: Prepare Director Pack + Crisp Keyframe + Gemini TTS Voiceover.
+      const prepRes = await fetch("/api/video", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1355,6 +1425,7 @@ export default function Home() {
         },
         signal: controller.signal,
         body: JSON.stringify({
+          stage: "prepare",
           prompt,
           chatId: currentChat,
           aspectRatio: ratio,
@@ -1363,33 +1434,33 @@ export default function Home() {
         }),
       });
 
-      const result = await response.json();
-      if (response.status === 402 || result.code === "VIDEO_PRO_REQUIRED") {
+      const prepData = await prepRes.json();
+      if (prepRes.status === 402 || prepData.code === "VIDEO_PRO_REQUIRED") {
         setVideoPro(false);
         setUpgradeModalOpen(true);
         setMessages((previous) => previous.slice(0, -1));
         return;
       }
-      if (!response.ok) {
-        throw new Error(result.error || "Video generation failed.");
+      if (!prepRes.ok) {
+        throw new Error(prepData.error || "Video preparation failed.");
       }
 
-      const savedId = result.chatId as string;
-      const totalDur = Number(result.totalDuration) || chosenDur;
-      const sceneCount = Number(result.sceneCount) || 1;
-      const pack = result.videoPack as VideoDirectorPack | undefined;
-      const currentClips: VideoClip[] = Array.isArray(result.clips)
-        ? result.clips
-        : [];
+      const savedId = prepData.chatId as string;
+      const totalDur = Number(prepData.totalDuration) || chosenDur;
+      const sceneCount = Number(prepData.sceneCount) || 1;
+      const pack = prepData.videoPack as VideoDirectorPack | undefined;
+      const keyframeUrl = (prepData.keyframeUrl as string | null) || "";
+      const audioUrl = (prepData.audioUrl as string | null) || undefined;
 
       setCurrentChat(savedId);
       setMessages((previous) => [
         ...previous,
         {
           role: "assistant",
-          content: result.summary || `AI Video ready: ${prompt}`,
-          ...(result.video ? { video: result.video } : {}),
-          clips: currentClips,
+          content: `Creating ${totalDur}s AI Video (${ratio}): ${pack?.title || prompt}...`,
+          keyframe: imgToSend || keyframeUrl || undefined,
+          audio: audioUrl,
+          clips: [],
           videoPack: pack,
         },
       ]);
@@ -1398,57 +1469,84 @@ export default function Home() {
         `🎬 ${(pack?.title || prompt || "AI Video").slice(0, 65)}`
       );
 
-      // Render remaining sequential 5s scenes for 6s–20s videos cleanly without timeouts.
-      if (result.video && sceneCount > 1) {
-        let renderedSec = currentClips.reduce((acc, c) => acc + c.duration, 0);
-        for (let sIdx = 1; sIdx < sceneCount; sIdx++) {
-          if (controller.signal.aborted) break;
-          const remaining = Math.max(1, totalDur - renderedSec);
-          const nextClipDur = Math.min(5, remaining);
-          setVideoProgressText(
-            `Scene ${sIdx}/${sceneCount} playing · Rendering Scene ${sIdx + 1}/${sceneCount} (${renderedSec + nextClipDur}s / ${totalDur}s)...`
-          );
+      // Stage 2: Animate each scene (Scene 1..N) cleanly via Wan 2.2 Image-to-Video.
+      let renderedSec = 0;
+      for (let sIdx = 0; sIdx < sceneCount; sIdx++) {
+        if (controller.signal.aborted) break;
+        const remaining = Math.max(1, totalDur - renderedSec);
+        const nextClipDur = Math.min(5, remaining);
+        setVideoProgressText(
+          sceneCount > 1
+            ? `Animating Scene ${sIdx + 1}/${sceneCount} (${renderedSec + nextClipDur}s / ${totalDur}s)...`
+            : `Animating ${totalDur}s AI video via Google Flow engine...`
+        );
 
-          const sceneDef = pack?.scenes?.[sIdx];
-          const extRes = await fetch("/api/video", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${accessToken}`,
-            },
-            signal: controller.signal,
-            body: JSON.stringify({
-              extendScene: true,
-              chatId: savedId,
-              sceneIndex: sIdx,
-              clipDuration: nextClipDur,
-              aspectRatio: ratio,
-              duration: totalDur,
-              clipPrompt: sceneDef?.prompt || pack?.motionPrompt || prompt,
-              sceneLabel: sceneDef?.label || `Scene ${sIdx + 1}`,
-            }),
-          });
+        const sceneDef = pack?.scenes?.[sIdx];
+        const renderRes = await fetch("/api/video", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${accessToken}`,
+          },
+          signal: controller.signal,
+          body: JSON.stringify({
+            stage: "render",
+            chatId: savedId,
+            prompt,
+            sceneIndex: sIdx,
+            clipDuration: nextClipDur,
+            aspectRatio: ratio,
+            duration: totalDur,
+            clipPrompt: sceneDef?.prompt || pack?.motionPrompt || prompt,
+            keyframePrompt:
+              sceneDef?.keyframePrompt || pack?.keyframePrompt || prompt,
+            sceneLabel: sceneDef?.label || `Scene ${sIdx + 1}`,
+            keyframeUrl: sIdx === 0 ? keyframeUrl : "",
+            imageData: sIdx === 0 ? imgToSend : "",
+          }),
+        });
 
-          if (!extRes.ok) break;
-          const extData = (await extRes.json()) as {
-            clips?: VideoClip[];
-            clip?: VideoClip;
-          };
-          if (Array.isArray(extData.clips) && extData.clips.length > 0) {
-            const updatedClips = extData.clips;
-            renderedSec = updatedClips.reduce((acc, c) => acc + c.duration, 0);
+        const renderData = (await renderRes.json().catch(() => ({}))) as {
+          video?: string;
+          clips?: VideoClip[];
+          error?: string;
+        };
+
+        if (!renderRes.ok) {
+          if (sIdx === 0) {
             setMessages((previous) => {
               const updated = [...previous];
               const last = updated[updated.length - 1];
               if (last && last.role === "assistant") {
                 updated[updated.length - 1] = {
                   ...last,
-                  clips: updatedClips,
+                  content:
+                    renderData.error ||
+                    "Video GPU is busy right now. Tap Regenerate Video to retry.",
                 };
               }
               return updated;
             });
           }
+          break;
+        }
+
+        if (Array.isArray(renderData.clips) && renderData.clips.length > 0) {
+          const updatedClips = renderData.clips;
+          renderedSec = updatedClips.reduce((acc, c) => acc + c.duration, 0);
+          setMessages((previous) => {
+            const updated = [...previous];
+            const last = updated[updated.length - 1];
+            if (last && last.role === "assistant") {
+              updated[updated.length - 1] = {
+                ...last,
+                content: `AI Video (${totalDur}s · ${ratio}) ready: ${pack?.title || prompt}`,
+                video: renderData.video || updatedClips[0]?.url,
+                clips: updatedClips,
+              };
+            }
+            return updated;
+          });
         }
       }
     } catch (error: unknown) {
@@ -2466,10 +2564,13 @@ export default function Home() {
                     )}
                     {message.role === "assistant" &&
                       (message.video ||
+                        message.keyframe ||
                         (message.clips && message.clips.length > 0) ||
                         message.videoPack) && (
                         <GeneratedVideoCard
                           video={message.video}
+                          audio={message.audio}
+                          keyframe={message.keyframe}
                           clips={message.clips}
                           pack={message.videoPack}
                           index={index}
