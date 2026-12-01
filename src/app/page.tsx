@@ -943,18 +943,55 @@ async function fetchWithFreshAuthFromClient(
   url: string,
   init: RequestInit
 ): Promise<Response> {
-  let token = await getFreshAccessToken(supabaseClient, false);
-  const makeHeaders = (t: string) => ({
-    ...(init.headers as Record<string, string> | undefined),
-    Authorization: `Bearer ${t}`,
-  });
+  const sendOnce = async (forceRefresh: boolean) => {
+    const token = await getFreshAccessToken(supabaseClient, forceRefresh);
+    return fetch(url, {
+      ...init,
+      headers: {
+        ...(init.headers as Record<string, string> | undefined),
+        Authorization: `Bearer ${token}`,
+      },
+    });
+  };
 
-  let res = await fetch(url, { ...init, headers: makeHeaders(token) });
+  let res: Response;
+  try {
+    res = await sendOnce(false);
+  } catch (err) {
+    if (init.signal?.aborted) throw err;
+    await new Promise((r) => setTimeout(r, 900));
+    res = await sendOnce(false);
+  }
+
   if (res.status === 401) {
-    token = await getFreshAccessToken(supabaseClient, true);
-    res = await fetch(url, { ...init, headers: makeHeaders(token) });
+    res = await sendOnce(true);
   }
   return res;
+}
+
+async function shrinkDataUrlIfLarge(dataUrl: string | null): Promise<string | null> {
+  if (!dataUrl || !dataUrl.startsWith("data:image/") || dataUrl.length <= 900_000) {
+    return dataUrl;
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxSide = 1024;
+      const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(dataUrl);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL("image/jpeg", 0.84));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
 }
 
 export default function Home() {
@@ -1554,6 +1591,8 @@ export default function Home() {
     abortRef.current = controller;
 
     try {
+      const compactImgToSend = await shrinkDataUrlIfLarge(imgToSend);
+
       // Stage 1: Prepare Director Pack + Crisp Keyframe + Gemini TTS Voiceover.
       const prepRes = await fetchWithFreshAuth("/api/video", {
         method: "POST",
@@ -1565,7 +1604,7 @@ export default function Home() {
           chatId: currentChat,
           aspectRatio: ratio,
           duration: chosenDur,
-          imageData: imgToSend,
+          imageData: compactImgToSend,
         }),
       });
 
@@ -1645,7 +1684,7 @@ export default function Home() {
                 sceneDef?.keyframePrompt || pack?.keyframePrompt || prompt,
               sceneLabel: sceneDef?.label || `Scene ${sIdx + 1}`,
               keyframeUrl: sIdx === 0 ? keyframeUrl : "",
-              imageData: sIdx === 0 ? imgToSend : "",
+              imageData: sIdx === 0 ? compactImgToSend : "",
             }),
           }).catch(() => null);
 

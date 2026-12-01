@@ -224,7 +224,10 @@ async function buildDirectorPack(
       }`,
     });
 
+    const directorDeadline = Date.now() + 6500;
     for (const model of modelsToTry) {
+      const remainingMs = directorDeadline - Date.now();
+      if (remainingMs <= 800) break;
       try {
         const result = await Promise.race([
           ai.models.generateContent({
@@ -281,7 +284,7 @@ async function buildDirectorPack(
             },
           }),
           new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error("Director timeout")), 9000)
+            setTimeout(() => reject(new Error("Director timeout")), Math.min(5500, remainingMs))
           ),
         ]);
 
@@ -351,11 +354,7 @@ async function generateGeminiTtsAudio(
   if (!geminiKey || !cleanText) return null;
 
   const ttsPrompt = `Speak this line aloud in a deep, bold, charismatic cinema boss voice with crisp pacing and zero extra commentary: ${cleanText}`;
-  for (const model of [
-    "gemini-3.8-flash-tts",
-    "gemini-3.1-flash-tts-preview",
-    "gemini-2.5-flash-preview-tts",
-  ]) {
+  for (const model of ["gemini-3.8-flash-tts"]) {
     try {
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
@@ -368,7 +367,7 @@ async function generateGeminiTtsAudio(
             contents: [{ role: "user", parts: [{ text: ttsPrompt }] }],
             generationConfig: { responseModalities: ["AUDIO"] },
           }),
-          signal: AbortSignal.timeout(12_000),
+          signal: AbortSignal.timeout(8_500),
         }
       );
 
@@ -912,9 +911,13 @@ export async function POST(request: NextRequest) {
       .replace(/^(?:\[Video(?:\s*·\s*\d+s)?\]\s*)+/gi, "")
       .trim();
     const chatId = body.chatId ? String(body.chatId) : null;
-    const imageData = typeof body.imageData === "string" ? body.imageData : "";
+    const rawImageData = typeof body.imageData === "string" ? body.imageData.trim() : "";
+    const remoteImageUrl = rawImageData.startsWith("https://") ? rawImageData : "";
+    const imageData = remoteImageUrl ? "" : rawImageData;
     const keyframeUrlInput =
-      typeof body.keyframeUrl === "string" ? body.keyframeUrl.trim() : "";
+      typeof body.keyframeUrl === "string" && body.keyframeUrl.trim()
+        ? body.keyframeUrl.trim()
+        : remoteImageUrl;
     const stage =
       body.stage === "prepare" || body.stage === "render"
         ? (body.stage as "prepare" | "render")
@@ -1073,17 +1076,25 @@ export async function POST(request: NextRequest) {
         directorPack.keyframePrompt ||
         prompt;
 
+      const boundedKeyframePromise =
+        parsedImage || remoteImageUrl
+          ? Promise.resolve(remoteImageUrl || null)
+          : Promise.race([
+              generateKeyframeUrl(firstKeyframePrompt, aspectRatio, hfToken),
+              new Promise<null>((resolve) =>
+                setTimeout(() => resolve(null), 16_000)
+              ),
+            ]);
+
       const [keyframeUrl, rawAudioUrl, storedUserImage] = await Promise.all([
-        parsedImage
-          ? Promise.resolve(null)
-          : generateKeyframeUrl(firstKeyframePrompt, aspectRatio, hfToken),
+        boundedKeyframePromise,
         generateGeminiTtsAudio(
           directorPack.spokenDialogue || directorPack.voiceover || prompt,
           geminiKey
         ),
         imageData
           ? persistDataUrlToStorage(imageData, authData.user.id, "images")
-          : Promise.resolve(""),
+          : Promise.resolve(remoteImageUrl),
       ]);
 
       const audioUrl = rawAudioUrl
