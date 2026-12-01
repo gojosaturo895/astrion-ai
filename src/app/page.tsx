@@ -193,9 +193,12 @@ function isVideoIntent(text: string): boolean {
   if (mentionsVideoMedia && (mentionsVideoVerb || /\b\d{1,2}\s*s(ec)?\b/i.test(trimmed))) {
     return true;
   }
-  // Direct requests like "sheru bhai ai video", "gojo fight video", or "<scene> video/reels/shorts"
+  // Direct requests like "sheru bhai ai video", "sheru bhai ke bana kar do", "gojo fight video", or "<scene> video/reels/shorts"
   if (
-    /\b(ai\s+video|video\s+of|ki\s+video|ka\s+video)\b/i.test(trimmed) ||
+    /\b(ai\s+video|video\s+of|ki\s+video|ka\s+video|no\s+prompt\s+video)\b/i.test(
+      trimmed
+    ) ||
+    (/\b(sheru|shero)\b/i.test(trimmed) && mentionsVideoVerb) ||
     (mentionsVideoMedia &&
       !/\b(error|bug|fix|code|api|download|upload|link|format|size|compress|convert)\b/i.test(
         trimmed
@@ -1593,37 +1596,53 @@ export default function Home() {
         );
 
         const sceneDef = pack?.scenes?.[sIdx];
-        const renderRes = await fetch("/api/video", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${accessToken}`,
-          },
-          signal: controller.signal,
-          body: JSON.stringify({
-            stage: "render",
-            chatId: savedId,
-            prompt,
-            sceneIndex: sIdx,
-            clipDuration: nextClipDur,
-            aspectRatio: ratio,
-            duration: totalDur,
-            clipPrompt: sceneDef?.prompt || pack?.motionPrompt || prompt,
-            keyframePrompt:
-              sceneDef?.keyframePrompt || pack?.keyframePrompt || prompt,
-            sceneLabel: sceneDef?.label || `Scene ${sIdx + 1}`,
-            keyframeUrl: sIdx === 0 ? keyframeUrl : "",
-            imageData: sIdx === 0 ? imgToSend : "",
-          }),
-        });
+        let renderRes: Response | null = null;
+        let renderData: { video?: string; clips?: VideoClip[]; error?: string } = {};
 
-        const renderData = (await renderRes.json().catch(() => ({}))) as {
-          video?: string;
-          clips?: VideoClip[];
-          error?: string;
-        };
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (controller.signal.aborted) break;
+          if (attempt > 0) {
+            setVideoProgressText(
+              `Retrying Scene ${sIdx + 1}/${sceneCount}...`
+            );
+            await new Promise((r) => setTimeout(r, 1500));
+          }
+          renderRes = await fetch("/api/video", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${accessToken}`,
+            },
+            signal: controller.signal,
+            body: JSON.stringify({
+              stage: "render",
+              chatId: savedId,
+              prompt,
+              sceneIndex: sIdx,
+              clipDuration: nextClipDur,
+              aspectRatio: ratio,
+              duration: totalDur,
+              clipPrompt: sceneDef?.prompt || pack?.motionPrompt || prompt,
+              keyframePrompt:
+                sceneDef?.keyframePrompt || pack?.keyframePrompt || prompt,
+              sceneLabel: sceneDef?.label || `Scene ${sIdx + 1}`,
+              keyframeUrl: sIdx === 0 ? keyframeUrl : "",
+              imageData: sIdx === 0 ? imgToSend : "",
+            }),
+          }).catch(() => null);
 
-        if (!renderRes.ok) {
+          renderData = renderRes
+            ? ((await renderRes.json().catch(() => ({}))) as {
+                video?: string;
+                clips?: VideoClip[];
+                error?: string;
+              })
+            : {};
+
+          if (renderRes && renderRes.ok) break;
+        }
+
+        if (!renderRes || !renderRes.ok) {
           if (sIdx === 0) {
             setMessages((previous) => {
               const updated = [...previous];
@@ -1940,19 +1959,25 @@ export default function Home() {
     for (let i = assistantIndex - 1; i >= 0; i--) {
       const prev = messages[i];
       if (prev.role === "user") {
-        if (prev.content.startsWith("[MCQs] ")) {
-          void generateMcqs(prev.content.replace(/^\[MCQs\]\s*/, ""), prev.image ?? null, null);
-        } else if (/^\[Video(?:\s·\s(\d+)s)?\]\s*/i.test(prev.content)) {
-          const durMatch = prev.content.match(/^\[Video(?:\s·\s(\d+)s)?\]\s*/i);
+        if (/^(?:\[MCQs\]\s*)+/i.test(prev.content)) {
+          void generateMcqs(
+            prev.content.replace(/^(?:\[MCQs\]\s*)+/gi, "").trim(),
+            prev.image ?? null,
+            null
+          );
+        } else if (/^\[Video(?:\s*·\s*(\d+)s)?\]\s*/i.test(prev.content)) {
+          const durMatch = prev.content.match(/^\[Video(?:\s*·\s*(\d+)s)?\]\s*/i);
           const prevDur = durMatch?.[1] ? Number(durMatch[1]) : videoDuration;
           void generateVideo(
-            prev.content.replace(/^\[Video(?:\s·\s\d+s)?\]\s*/i, ""),
+            prev.content.replace(/^(?:\[Video(?:\s*·\s*\d+s)?\]\s*)+/gi, "").trim(),
             prev.image ?? null,
             videoRatio,
             prevDur
           );
-        } else if (prev.content.startsWith("[Image] ")) {
-          void generateImage(prev.content.replace(/^\[Image\]\s*/, ""));
+        } else if (/^(?:\[Image\]\s*)+/i.test(prev.content)) {
+          void generateImage(
+            prev.content.replace(/^(?:\[Image\]\s*)+/gi, "").trim()
+          );
         } else {
           void sendMessage(prev.content, prev.image ?? null, null);
         }

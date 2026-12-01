@@ -13,7 +13,7 @@ export const CHARACTER_PROFILES: CharacterProfile[] = [
     name: "Lord Krishna",
     category: "deity",
     pattern:
-      /\b(lord\s+krishna|shri\s+krishna|shree\s+krishna|krishna|kanha|kanhaiya|murlidhar|murli\s*manohar|govinda?|gopala?|madhava?|keshava?|vasudeva?|radha\s*krishna|baal\s*krishna|laddu\s*gopal)\b/i,
+      /\b(lord\s+krishna|shri\s+krishna|shree\s+krishna|krishna?|kanha|kanhaiya|murlidhar|murli\s*manohar|govinda?|gopala?|madhava?|keshava?|vasudeva?|radha\s*krishna|baal\s*krishna|laddu\s*gopal)\b/i,
     visualSpec:
       "Lord Krishna (Hindu deity): radiant serene youthful divinity with luminous sapphire-blue skin, calm compassionate smile, dark curly locks under an ornate golden crown (mukut) crowned with a vibrant iridescent peacock feather (mor pankh), golden yellow silk dhoti (pitambara), intricate gold necklaces and fresh Vaijayanti flower garland, delicately playing a golden-trimmed bamboo flute (bansuri) with glowing lotus aura in tranquil sacred Vrindavan golden light",
   },
@@ -30,7 +30,7 @@ export const CHARACTER_PROFILES: CharacterProfile[] = [
     name: "Lord Shiva",
     category: "deity",
     pattern:
-      /\b(lord\s+shiva?|shiva|shiv|shivji|shiv\s*ji|mahadev|shankar|bholenath|bhole\s*nath|neelkanth|adiyogi|rudra|shambhu|kailash\s*pati|ardhanarishvara)\b/i,
+      /\b(lord\s+shiva?|shiva?|shiv\s*ji|shiv\s*shankar|mahadev|shankar|shanker|bholenath|bhole\s*nath|bhole|neelkanth|adiyogi|rudra|shambhu|kailash\s*pati|ardhanarishvara)\b/i,
     visualSpec:
       "Lord Shiva / Mahadev (Hindu deity): majestic serene meditative ascetic with pale ash-smeared skin and blue-tinted throat (Neelkanth), three horizontal white Tripundra ash lines and glowing vertical third eye on forehead, crescent moon (chandrama) adorning his tall dark matted hair (jata) with sacred Ganga stream flowing out, Vasuki cobra coiled around his neck, Rudraksha malas, tiger-skin waist wrap, gleaming golden Trishula trident with Damaru drum, snowy Mount Kailash Himalayan golden dawn atmosphere",
   },
@@ -188,7 +188,7 @@ export const CHARACTER_PROFILES: CharacterProfile[] = [
     id: "goku",
     name: "Goku",
     category: "anime",
-    pattern: /\b(son\s+goku|goku|kakarot)\b/i,
+    pattern: /\b(son\s+goku|goku|goko|kakarot)\b/i,
     visualSpec:
       "Son Goku (Dragon Ball): muscular martial artist with iconic multi-pronged wild spiky hair (jet black base, or blazing golden Super Saiyan / glowing silver Ultra Instinct if specified), bright orange-and-blue Turtle School martial arts gi with blue undershirt, wristbands and boots, blazing ki energy aura — 2D Dragon Ball Z/Super anime art",
   },

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { GoogleGenAI } from "@google/genai";
 import { buildCharacterContextBlock } from "@/lib/character-lore";
+import { persistDataUrlToStorage } from "@/lib/media-storage";
 
 export const maxDuration = 60;
 
@@ -461,9 +462,14 @@ async function generateWithPollinations(
     throw new Error("Image provider did not return an image.");
   }
 
-  const base64 = Buffer.from(await response.arrayBuffer()).toString("base64");
+  const buffer = Buffer.from(await response.arrayBuffer());
+  // Guard against low-resolution error placeholders / blurry corrupt blobs.
+  if (buffer.length < 15_000) {
+    throw new Error(`Image provider returned tiny/incomplete blob (${buffer.length} bytes).`);
+  }
+
   return {
-    image: `data:${contentType};base64,${base64}`,
+    image: `data:${contentType};base64,${buffer.toString("base64")}`,
     caption: `Generated image for: ${prompt}`,
     provider: pollinationsKey ? "pollinations:gen" : "pollinations:free",
   };
@@ -488,7 +494,9 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const prompt = String(body.prompt || "").trim();
+    const prompt = String(body.prompt || "")
+      .replace(/^(?:\[Image\]\s*)+/i, "")
+      .trim();
     const chatId = body.chatId ? String(body.chatId) : null;
     const rawRatio = String(body.aspectRatio || "1:1");
     const requestedRatio: AspectRatio =
@@ -647,26 +655,25 @@ export async function POST(request: NextRequest) {
       try {
         generated = await generateWithPollinations(visualPrompt, aspectRatio);
       } catch (freeErr) {
-        console.warn("Server Pollinations fallback failed, returning browser URL:", freeErr);
-        const dims = ASPECT_DIMENSIONS[aspectRatio];
-        const seed = Math.floor(Math.random() * 1_000_000);
-        const directUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
-          visualPrompt
-        )}?width=${dims.width}&height=${dims.height}&nologo=true&seed=${seed}`;
-        generated = {
-          image: directUrl,
-          caption: `Generated image for: ${prompt}`,
-          provider: "pollinations:browser",
-        };
+        console.warn("All image providers unavailable:", freeErr);
+        return errorResponse(
+          "Image GPU servers are busy right now. Please tap Regenerate in a few seconds.",
+          503
+        );
       }
     }
 
+    const storedImageUrl = await persistDataUrlToStorage(
+      generated.image,
+      authData.user.id,
+      "images"
+    );
     const displayCaption = `Generated image for: ${prompt}`;
 
     const newHistory: Message[] = [
       ...history,
       { role: "user", content: `[Image] ${prompt}` },
-      { role: "assistant", content: displayCaption, image: generated.image },
+      { role: "assistant", content: displayCaption, image: storedImageUrl },
     ];
 
     let savedChatId = chatId;
@@ -706,7 +713,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       success: true,
       chatId: savedChatId,
-      image: generated.image,
+      image: storedImageUrl,
       caption: displayCaption,
       prompt,
       provider: generated.provider,

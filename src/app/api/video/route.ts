@@ -3,6 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { GoogleGenAI, Type } from "@google/genai";
 import { isUserVideoPro, VIDEO_MONTHLY_PRICE_USD } from "@/lib/billing";
 import { buildCharacterContextBlock } from "@/lib/character-lore";
+import { persistDataUrlToStorage } from "@/lib/media-storage";
 
 // Allow long GPU video synthesis (Keyframe + Wan 2.2 I2V + Gemini TTS) on Vercel.
 export const maxDuration = 300;
@@ -547,7 +548,7 @@ async function fetchVideoAsResult(
   }
 
   const buffer = Buffer.from(await res.arrayBuffer());
-  if (buffer.length > 0 && buffer.length <= 2_200_000) {
+  if (buffer.length > 0 && buffer.length <= 20_000_000) {
     const mime = contentType.startsWith("video/") ? contentType : "video/mp4";
     return {
       video: `data:${mime};base64,${buffer.toString("base64")}`,
@@ -907,7 +908,9 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const rawPrompt = String(body.prompt || "").trim();
+    const rawPrompt = String(body.prompt || "")
+      .replace(/^(?:\[Video(?:\s*·\s*\d+s)?\]\s*)+/gi, "")
+      .trim();
     const chatId = body.chatId ? String(body.chatId) : null;
     const imageData = typeof body.imageData === "string" ? body.imageData : "";
     const keyframeUrlInput =
@@ -1070,7 +1073,7 @@ export async function POST(request: NextRequest) {
         directorPack.keyframePrompt ||
         prompt;
 
-      const [keyframeUrl, audioUrl] = await Promise.all([
+      const [keyframeUrl, rawAudioUrl, storedUserImage] = await Promise.all([
         parsedImage
           ? Promise.resolve(null)
           : generateKeyframeUrl(firstKeyframePrompt, aspectRatio, hfToken),
@@ -1078,14 +1081,21 @@ export async function POST(request: NextRequest) {
           directorPack.spokenDialogue || directorPack.voiceover || prompt,
           geminiKey
         ),
+        imageData
+          ? persistDataUrlToStorage(imageData, authData.user.id, "images")
+          : Promise.resolve(""),
       ]);
+
+      const audioUrl = rawAudioUrl
+        ? await persistDataUrlToStorage(rawAudioUrl, authData.user.id, "audio")
+        : null;
 
       const newHistory: Message[] = [
         ...history,
         {
           role: "user",
           content: `[Video · ${totalDuration}s] ${prompt}`,
-          ...(imageData ? { image: imageData } : {}),
+          ...(storedUserImage ? { image: storedUserImage } : {}),
         },
         {
           role: "assistant",
@@ -1158,8 +1168,14 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      const storedClipUrl = await persistDataUrlToStorage(
+        clipRes.video,
+        authData.user.id,
+        "videos"
+      );
+
       const newClip: VideoClip = {
-        url: clipRes.video,
+        url: storedClipUrl,
         duration: clipDuration,
         label: sceneLabelOverride || `Scene ${sceneIndex + 1} (${clipDuration}s)`,
       };
@@ -1177,11 +1193,11 @@ export async function POST(request: NextRequest) {
         updatedHistory[updatedHistory.length - 1] = {
           ...lastMsg,
           content: `AI Video (${totalDuration}s · ${aspectRatio}) ready: ${title}`,
-          video: nextClips[0]?.url || clipRes.video,
+          video: nextClips[0]?.url || storedClipUrl,
           clips: nextClips,
         };
 
-        await supabase
+        const { error: saveErr } = await supabase
           .from("conversations")
           .update({
             messages: updatedHistory,
@@ -1190,10 +1206,15 @@ export async function POST(request: NextRequest) {
           .eq("id", chatId)
           .eq("user_id", authData.user.id);
 
+        if (saveErr) {
+          console.error("Save rendered clip error:", saveErr);
+          return errorResponse("Could not save rendered video clip.", 500);
+        }
+
         return NextResponse.json({
           success: true,
           chatId,
-          video: nextClips[0]?.url || clipRes.video,
+          video: nextClips[0]?.url || storedClipUrl,
           clip: newClip,
           clips: nextClips,
           provider: clipRes.provider,
@@ -1220,7 +1241,7 @@ export async function POST(request: NextRequest) {
       directorPack.keyframePrompt ||
       prompt;
 
-    const [keyframeUrl, audioUrl] = await Promise.all([
+    const [keyframeUrl, rawAudioUrl, storedUserImage] = await Promise.all([
       parsedImage
         ? Promise.resolve(null)
         : generateKeyframeUrl(firstKeyframePrompt, aspectRatio, hfToken),
@@ -1228,7 +1249,14 @@ export async function POST(request: NextRequest) {
         directorPack.spokenDialogue || directorPack.voiceover || prompt,
         geminiKey
       ),
+      imageData
+        ? persistDataUrlToStorage(imageData, authData.user.id, "images")
+        : Promise.resolve(""),
     ]);
+
+    const audioUrl = rawAudioUrl
+      ? await persistDataUrlToStorage(rawAudioUrl, authData.user.id, "audio")
+      : null;
 
     const generated = await renderClip(
       firstMotionPrompt,
@@ -1241,10 +1269,14 @@ export async function POST(request: NextRequest) {
       imageData
     );
 
-    const initialClips: VideoClip[] = generated
+    const storedLegacyVideo = generated
+      ? await persistDataUrlToStorage(generated.video, authData.user.id, "videos")
+      : null;
+
+    const initialClips: VideoClip[] = storedLegacyVideo
       ? [
           {
-            url: generated.video,
+            url: storedLegacyVideo,
             duration: clipDuration,
             label:
               directorPack.scenes[0]?.label ||
@@ -1255,7 +1287,7 @@ export async function POST(request: NextRequest) {
         ]
       : [];
 
-    const summary = generated
+    const summary = storedLegacyVideo
       ? `AI Video (${totalDuration}s · ${aspectRatio}) ready: ${directorPack.title}`
       : `Could not finish video GPU render right now — tap Regenerate Video to retry`;
 
@@ -1264,12 +1296,12 @@ export async function POST(request: NextRequest) {
       {
         role: "user",
         content: `[Video · ${totalDuration}s] ${prompt}`,
-        ...(imageData ? { image: imageData } : {}),
+        ...(storedUserImage ? { image: storedUserImage } : {}),
       },
       {
         role: "assistant",
         content: summary,
-        ...(generated ? { video: generated.video, clips: initialClips } : {}),
+        ...(storedLegacyVideo ? { video: storedLegacyVideo, clips: initialClips } : {}),
         ...(audioUrl ? { audio: audioUrl } : {}),
         videoPack: directorPack,
       },
