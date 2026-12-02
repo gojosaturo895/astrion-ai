@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { isUserVideoPro } from "@/lib/billing";
+import {
+  listComplaintRecords,
+  updateComplaintRecordStatus,
+} from "@/lib/complaints";
 
 export const maxDuration = 60;
 
@@ -143,7 +147,7 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const [usersResult, conversationsResult, rateLimitsResult] =
+    const [usersResult, conversationsResult, rateLimitsResult, complaints] =
       await Promise.all([
         supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 }),
         supabaseAdmin
@@ -154,6 +158,7 @@ export async function GET(request: NextRequest) {
         supabaseAdmin
           .from("ai_rate_limits")
           .select("user_id, window_started_at, request_count"),
+        listComplaintRecords(60).catch(() => []),
       ]);
 
     if (usersResult.error) {
@@ -261,6 +266,13 @@ export async function GET(request: NextRequest) {
           new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
       );
 
+    const emailDeliveryConfigured = Boolean(
+      process.env.GMAIL_APP_PASSWORD ||
+        process.env.SMTP_PASS ||
+        process.env.RESEND_API_KEY ||
+        process.env.WEB3FORMS_ACCESS_KEY
+    );
+
     return NextResponse.json({
       stats: {
         totalUsers: formattedUsers.length,
@@ -273,9 +285,12 @@ export async function GET(request: NextRequest) {
         totalUserPrompts,
         totalMessages,
         videoProUsers: formattedUsers.filter((u) => u.videoPro).length,
+        openComplaints: complaints.filter((c) => c.status !== "resolved").length,
       },
+      emailDeliveryConfigured,
       users: formattedUsers,
       conversations: formattedConversations,
+      complaints,
     });
   } catch (error) {
     console.error("Admin API error:", error);
@@ -290,8 +305,30 @@ export async function POST(request: NextRequest) {
     const { adminEmail, supabaseAdmin } = auth;
 
     const body = await request.json();
-    const targetUserId = String(body.userId || "").trim();
     const rawAction = typeof body.action === "string" ? body.action.trim() : "";
+
+    if (
+      rawAction === "resolve_complaint" ||
+      rawAction === "reopen_complaint"
+    ) {
+      const complaintId = String(body.complaintId || "").trim();
+      if (!complaintId || !/^[a-z0-9-]{4,36}$/i.test(complaintId)) {
+        return errorResponse("Invalid complaint ID.", 400);
+      }
+      const nextStatus =
+        rawAction === "resolve_complaint" ? "resolved" : "new";
+      const ok = await updateComplaintRecordStatus(complaintId, nextStatus);
+      if (!ok) {
+        return errorResponse("Complaint record not found.", 404);
+      }
+      return NextResponse.json({
+        success: true,
+        complaintId,
+        status: nextStatus,
+      });
+    }
+
+    const targetUserId = String(body.userId || "").trim();
     const action =
       rawAction || (body.enablePro ? "make_pro" : "revoke_pro");
     const lifetime = Boolean(body.lifetime) || Number(body.days) === 0;

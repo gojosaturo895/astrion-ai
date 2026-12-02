@@ -12,6 +12,7 @@ import {
 import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 import ImageEditorModal from "@/components/ImageEditorModal";
+import ComplaintBox from "@/components/ComplaintBox";
 
 type McqQuestion = {
   question: string;
@@ -2363,6 +2364,8 @@ export default function Home() {
               {register ? "Sign in" : "Create account"}
             </button>
           </p>
+
+          <ComplaintBox supabase={supabase} />
         </div>
       </main>
     );
@@ -2973,6 +2976,9 @@ export default function Home() {
           <section className="chatgpt-welcome">
             <h1>What can I help with?</h1>
             <div className="chatgpt-welcome-composer">{composerForm}</div>
+            <div className="welcome-complaint-area">
+              <ComplaintBox supabase={supabase} userEmail={user.email} />
+            </div>
           </section>
         ) : (
           <>
@@ -3114,9 +3120,12 @@ export default function Home() {
 
             <div className="composer-area">
               {composerForm}
-              <p className="footer-note">
-                ASTRION AI can make mistakes. Check important info.
-              </p>
+              <div className="footer-bottom-row">
+                <p className="footer-note">
+                  ASTRION AI can make mistakes. Check important info.
+                </p>
+                <ComplaintBox supabase={supabase} userEmail={user.email} />
+              </div>
             </div>
           </>
         )}

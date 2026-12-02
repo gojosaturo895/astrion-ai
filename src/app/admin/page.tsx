@@ -43,6 +43,19 @@ type AdminConversation = {
   messages: Message[];
 };
 
+type AdminComplaint = {
+  id: string;
+  userId: string | null;
+  userEmail: string;
+  category: string;
+  subject: string;
+  message: string;
+  createdAt: string;
+  emailSent: boolean;
+  emailProvider: string | null;
+  status: "new" | "resolved";
+};
+
 type AdminStats = {
   totalUsers: number;
   confirmedUsers: number;
@@ -52,6 +65,7 @@ type AdminStats = {
   totalUserPrompts: number;
   totalMessages: number;
   videoProUsers?: number;
+  openComplaints?: number;
 };
 
 function formatDate(value: string | null) {
@@ -73,8 +87,10 @@ export default function AdminPage() {
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [conversations, setConversations] = useState<AdminConversation[]>([]);
+  const [complaints, setComplaints] = useState<AdminComplaint[]>([]);
+  const [emailDeliveryConfigured, setEmailDeliveryConfigured] = useState<boolean>(true);
 
-  const [tab, setTab] = useState<"users" | "chats">("users");
+  const [tab, setTab] = useState<"users" | "chats" | "complaints">("users");
   const [userFilter, setUserFilter] = useState<"all" | "pending" | "pro" | "free">("all");
   const [proDurationDays, setProDurationDays] = useState<number>(30);
   const [search, setSearch] = useState("");
@@ -147,6 +163,8 @@ export default function AdminPage() {
       stats: AdminStats;
       users: AdminUser[];
       conversations: AdminConversation[];
+      complaints?: AdminComplaint[];
+      emailDeliveryConfigured?: boolean;
     };
   }, [fetchWithAdminAuth]);
 
@@ -158,6 +176,8 @@ export default function AdminPage() {
       setStats(data.stats);
       setUsers(data.users || []);
       setConversations(data.conversations || []);
+      setComplaints(data.complaints || []);
+      setEmailDeliveryConfigured(Boolean(data.emailDeliveryConfigured));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to load admin.");
     } finally {
@@ -176,6 +196,8 @@ export default function AdminPage() {
         setStats(data.stats);
         setUsers(data.users || []);
         setConversations(data.conversations || []);
+        setComplaints(data.complaints || []);
+        setEmailDeliveryConfigured(Boolean(data.emailDeliveryConfigured));
       })
       .catch((err: unknown) => {
         if (!active) return;
@@ -214,6 +236,49 @@ export default function AdminPage() {
       );
     });
   }, [users, userFilter, query]);
+
+  const filteredComplaints = useMemo(() => {
+    if (!query) return complaints;
+    return complaints.filter(
+      (c) =>
+        c.userEmail.toLowerCase().includes(query) ||
+        c.subject.toLowerCase().includes(query) ||
+        c.message.toLowerCase().includes(query) ||
+        c.category.toLowerCase().includes(query)
+    );
+  }, [complaints, query]);
+
+  async function toggleComplaintStatus(item: AdminComplaint) {
+    setTogglingUserId(item.id);
+    setError("");
+    setActionNotice("");
+    try {
+      const action =
+        item.status === "resolved" ? "reopen_complaint" : "resolve_complaint";
+      const res = await fetchWithAdminAuth("/api/admin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ complaintId: item.id, action }),
+      });
+      const result = await res.json();
+      if (!res.ok) {
+        throw new Error(result.error || "Could not update complaint.");
+      }
+      const nextStatus = result.status as "new" | "resolved";
+      setComplaints((prev) =>
+        prev.map((c) => (c.id === item.id ? { ...c, status: nextStatus } : c))
+      );
+      setActionNotice(
+        nextStatus === "resolved"
+          ? `Marked complaint #${item.id} resolved`
+          : `Reopened complaint #${item.id}`
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Could not update complaint.");
+    } finally {
+      setTogglingUserId(null);
+    }
+  }
 
   const filteredConversations = useMemo(() => {
     return conversations.filter((conv) => {
@@ -440,6 +505,18 @@ export default function AdminPage() {
           >
             Chat Searches &amp; Data ({filteredConversations.length})
           </button>
+          <button
+            type="button"
+            className={`admin-tab ${tab === "complaints" ? "active" : ""}`}
+            onClick={() => setTab("complaints")}
+          >
+            📩 Complaints ({filteredComplaints.length})
+            {complaints.filter((c) => c.status !== "resolved").length > 0 && (
+              <span className="admin-tab-count">
+                {complaints.filter((c) => c.status !== "resolved").length}
+              </span>
+            )}
+          </button>
         </div>
 
         <input
@@ -639,6 +716,68 @@ export default function AdminPage() {
             </table>
           </section>
         </>
+      ) : tab === "complaints" ? (
+        <section className="admin-chats">
+          {!emailDeliveryConfigured && (
+            <div className="admin-error" style={{ borderColor: "#594b9e", background: "#1b1833", color: "#dcd4ff" }}>
+              <strong>Gmail Forwarding Setup:</strong> Complaints abhi Admin Panel mein save ho rahi hain. Seedha apne Gmail inbox par automatic email paane ke liye Vercel Environment Variables mein{" "}
+              <code>GMAIL_APP_PASSWORD</code> (Google Account → Security → App Passwords) ya{" "}
+              <code>RESEND_API_KEY</code> add karein.
+            </div>
+          )}
+
+          {filteredComplaints.map((c) => (
+            <article className="admin-chat-card" key={c.id}>
+              <div className="admin-chat-top">
+                <div>
+                  <div className="admin-chat-user">
+                    {c.userEmail} · <span className="admin-new-tag">{c.category}</span>
+                  </div>
+                  <h2 className="admin-chat-title">{c.subject}</h2>
+                  <div className="admin-chat-meta">
+                    {formatDate(c.createdAt)} ·{" "}
+                    {c.emailSent
+                      ? `✓ Sent to Gmail (${c.emailProvider || "email"})`
+                      : "Saved in Admin Inbox"}
+                  </div>
+                </div>
+                <div className="admin-row-actions">
+                  <span
+                    className={`admin-badge ${
+                      c.status === "resolved" ? "ok" : "pending"
+                    }`}
+                  >
+                    {c.status === "resolved" ? "Resolved" : "Open"}
+                  </span>
+                  <a
+                    href={`mailto:${encodeURIComponent(c.userEmail)}?subject=${encodeURIComponent(`Re: ${c.subject}`)}`}
+                    className="admin-mini-btn"
+                    style={{ textDecoration: "none" }}
+                  >
+                    ✉ Reply
+                  </a>
+                  <button
+                    type="button"
+                    className={`admin-mini-btn ${c.status === "resolved" ? "" : "approve"}`}
+                    disabled={togglingUserId === c.id}
+                    onClick={() => void toggleComplaintStatus(c)}
+                  >
+                    {c.status === "resolved" ? "Reopen" : "✓ Mark Resolved"}
+                  </button>
+                </div>
+              </div>
+              <div className="admin-thread-text" style={{ marginTop: 12 }}>
+                {c.message}
+              </div>
+            </article>
+          ))}
+
+          {filteredComplaints.length === 0 && !loading && (
+            <div className="admin-empty-box">
+              No user complaints submitted yet.
+            </div>
+          )}
+        </section>
       ) : (
         <section className="admin-chats">
           {filteredConversations.map((conv) => {
