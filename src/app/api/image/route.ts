@@ -4,7 +4,7 @@ import { GoogleGenAI } from "@google/genai";
 import { buildCharacterContextBlock } from "@/lib/character-lore";
 import { persistDataUrlToStorage } from "@/lib/media-storage";
 
-export const maxDuration = 60;
+export const maxDuration = 90;
 
 type Message = {
   role: "user" | "assistant";
@@ -13,6 +13,14 @@ type Message = {
 };
 
 type AspectRatio = "1:1" | "16:9" | "9:16" | "4:3" | "3:4";
+
+type ResolvedImage = {
+  buffer: Buffer;
+  base64: string;
+  mimeType: string;
+  dataUrl: string;
+  publicUrl: string | null;
+};
 
 const ASPECT_DIMENSIONS: Record<
   AspectRatio,
@@ -475,6 +483,469 @@ async function generateWithPollinations(
   };
 }
 
+function isBlockedHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase();
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "::1" ||
+    host === "[::1]"
+  ) {
+    return true;
+  }
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const [, a, b] = ipv4.map(Number);
+    if (
+      a === 10 ||
+      a === 127 ||
+      a === 0 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function resolveImageInput(input: string): Promise<ResolvedImage> {
+  const trimmed = input.trim();
+  const dataMatch = trimmed.match(
+    /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i
+  );
+  if (dataMatch) {
+    const rawMime = dataMatch[1].toLowerCase();
+    const mimeType = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+    const base64 = dataMatch[2];
+    const buffer = Buffer.from(base64, "base64");
+    if (buffer.length === 0 || buffer.length > 10 * 1024 * 1024) {
+      throw new Error("Image must be non-empty and under 10 MB.");
+    }
+    return {
+      buffer,
+      base64,
+      mimeType,
+      dataUrl: `data:${mimeType};base64,${base64}`,
+      publicUrl: null,
+    };
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(trimmed);
+  } catch {
+    throw new Error("Invalid source image format.");
+  }
+
+  if (parsedUrl.protocol !== "https:" || isBlockedHost(parsedUrl.hostname)) {
+    throw new Error("Source image URL must be a public HTTPS image.");
+  }
+
+  const res = await fetch(parsedUrl.toString(), {
+    redirect: "error",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) {
+    throw new Error(`Could not fetch source image (HTTP ${res.status}).`);
+  }
+  const rawMime = (res.headers.get("content-type") || "image/png")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+  if (!rawMime.startsWith("image/")) {
+    throw new Error("Source URL did not return an image.");
+  }
+  const buffer = Buffer.from(await res.arrayBuffer());
+  if (buffer.length === 0 || buffer.length > 10 * 1024 * 1024) {
+    throw new Error("Source image must be under 10 MB.");
+  }
+  const base64 = buffer.toString("base64");
+  return {
+    buffer,
+    base64,
+    mimeType: rawMime,
+    dataUrl: `data:${rawMime};base64,${base64}`,
+    publicUrl: parsedUrl.toString(),
+  };
+}
+
+async function enhanceEditPrompt(rawPrompt: string, geminiKey: string) {
+  const cleaned =
+    rawPrompt
+      .replace(/^(?:\[Edit\s*Image\]\s*)+/i, "")
+      .replace(
+        /^(please\s+)?(edit|modify|change|update|fix|retouch|karo|kardo|kar\s+do|banao)\s+(this|the|my|ye|is)?\s*(image|photo|pic|picture|tasveer)?\s*[:,-]?\s*/i,
+        ""
+      )
+      .trim() || rawPrompt.trim();
+
+  const { matched, specText } = buildCharacterContextBlock(rawPrompt);
+  const fallback =
+    matched.length > 0
+      ? `${cleaned} (${matched.map((m) => m.name).join(", ")})`
+      : cleaned;
+
+  if (!geminiKey) {
+    return fallback;
+  }
+
+  try {
+    const ai = new GoogleGenAI({ apiKey: geminiKey });
+    const primaryModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+    const modelsToTry =
+      primaryModel === "gemini-3.5-flash-lite"
+        ? [primaryModel, "gemini-3.1-flash-lite"]
+        : [primaryModel, "gemini-3.5-flash-lite"];
+
+    const promptBody = [
+      `User image edit request: "${rawPrompt}"`,
+      specText ? `Character visual reference (only if asked to add/change them):\n${specText}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+
+    for (const model of modelsToTry) {
+      try {
+        const result = await Promise.race([
+          ai.models.generateContent({
+            model,
+            contents: promptBody,
+            config: {
+              systemInstruction:
+                "Rewrite the user's image-editing request (which may be in English, Hindi, or Roman Urdu) into one concise, crystal-clear English image-edit instruction (max 65 words). Preserve the original subject's face, pose, composition, and untouched details unless the user asks to change them. Output ONLY the edit instruction text without quotes or markdown.",
+              temperature: 0.25,
+              maxOutputTokens: 160,
+            },
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("Edit prompt enhancer timeout")), 6000)
+          ),
+        ]);
+        const enhanced = result.text?.trim().replace(/^["']|["']$/g, "");
+        if (enhanced) return enhanced;
+      } catch (err) {
+        console.warn(`Edit prompt enhancer ${model} failed:`, err);
+      }
+    }
+  } catch (err) {
+    console.warn("Edit prompt enhancer fallback:", err);
+  }
+
+  return fallback;
+}
+
+async function editWithGemini(
+  editPrompt: string,
+  source: ResolvedImage,
+  mask: ResolvedImage | null,
+  aspectRatio: AspectRatio | "auto",
+  apiKey: string
+) {
+  const ai = new GoogleGenAI({ apiKey });
+  const candidates = Array.from(
+    new Set(
+      [
+        process.env.GEMINI_IMAGE_MODEL,
+        "gemini-3.1-flash-image",
+        "gemini-2.5-flash-image",
+      ].filter((m): m is string => Boolean(m))
+    )
+  );
+
+  const instruction = mask
+    ? `Edit ONLY the highlighted/white masked region shown in the second mask image according to this instruction, keeping everything outside the mask unchanged and blending naturally: ${editPrompt}`
+    : `Edit the provided image according to this instruction while preserving untouched details, identity, and natural lighting: ${editPrompt}`;
+
+  const contents = [
+    { inlineData: { mimeType: source.mimeType, data: source.base64 } },
+    ...(mask
+      ? [{ inlineData: { mimeType: mask.mimeType, data: mask.base64 } }]
+      : []),
+    instruction,
+  ];
+
+  for (const model of candidates) {
+    try {
+      const result = await ai.models.generateContent({
+        model,
+        contents,
+        config: {
+          responseModalities: ["IMAGE", "TEXT"],
+          ...(aspectRatio !== "auto" ? { imageConfig: { aspectRatio } } : {}),
+        },
+      });
+
+      const parts = result.candidates?.[0]?.content?.parts || [];
+      const imagePart = parts.find((part) => part.inlineData?.data);
+      const textPart = parts.find((part) => part.text?.trim());
+      if (!imagePart?.inlineData?.data) {
+        continue;
+      }
+      const mimeType = imagePart.inlineData.mimeType || "image/png";
+      return {
+        image: `data:${mimeType};base64,${imagePart.inlineData.data}`,
+        caption: textPart?.text?.trim() || `Edited image for: ${editPrompt}`,
+        provider: `gemini-edit:${model}`,
+      };
+    } catch (err) {
+      console.warn(`Gemini edit ${model} failed:`, err);
+    }
+  }
+  throw new Error("Gemini image edit models unavailable.");
+}
+
+async function editWithPollinations(
+  editPrompt: string,
+  publicSourceUrl: string,
+  aspectRatio: AspectRatio | "auto",
+  pollinationsKey: string
+) {
+  const dims =
+    aspectRatio !== "auto"
+      ? ASPECT_DIMENSIONS[aspectRatio]
+      : { width: 1024, height: 1024 };
+  const seed = Math.floor(Math.random() * 1_000_000);
+
+  for (const model of ["p-image-edit", "kontext"]) {
+    const targetUrl = `https://gen.pollinations.ai/image/${encodeURIComponent(
+      editPrompt
+    )}?model=${model}&image=${encodeURIComponent(publicSourceUrl)}&width=${
+      dims.width
+    }&height=${dims.height}&nologo=true&seed=${seed}`;
+
+    const response = await fetch(targetUrl, {
+      headers: {
+        Accept: "image/*",
+        Authorization: `Bearer ${pollinationsKey}`,
+      },
+      signal: AbortSignal.timeout(35_000),
+    });
+    if (!response.ok) continue;
+
+    const contentType = response.headers.get("content-type") || "image/jpeg";
+    if (!contentType.startsWith("image/")) continue;
+
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.length < 15_000) continue;
+
+    return {
+      image: `data:${contentType};base64,${buffer.toString("base64")}`,
+      caption: `Edited image for: ${editPrompt}`,
+      provider: `pollinations-edit:${model}`,
+    };
+  }
+  throw new Error("Pollinations image edit failed.");
+}
+
+type GradioEditSpace = {
+  name: string;
+  baseUrl: string;
+  buildData: (
+    fileObj: Record<string, unknown>,
+    prompt: string,
+    seed: number
+  ) => unknown[];
+};
+
+const GRADIO_EDIT_SPACES: GradioEditSpace[] = [
+  {
+    name: "flux-1-kontext-dev",
+    baseUrl: "https://black-forest-labs-flux-1-kontext-dev.hf.space",
+    buildData: (fileObj, prompt, seed) => [
+      fileObj,
+      prompt,
+      seed,
+      true,
+      2.5,
+      24,
+    ],
+  },
+  {
+    name: "qwen-image-edit",
+    baseUrl: "https://qwen-qwen-image-edit.hf.space",
+    buildData: (fileObj, prompt, seed) => [
+      fileObj,
+      prompt,
+      seed,
+      true,
+      4,
+      28,
+      true,
+    ],
+  },
+  {
+    name: "qwen-image-edit-2509",
+    baseUrl: "https://qwen-qwen-image-edit-2509.hf.space",
+    buildData: (fileObj, prompt, seed) => [
+      [{ image: fileObj }],
+      prompt,
+      seed,
+      true,
+      4,
+      28,
+      1024,
+      1024,
+      true,
+    ],
+  },
+];
+
+async function runGradioImageEditSpace(
+  space: GradioEditSpace,
+  source: ResolvedImage,
+  editPrompt: string,
+  token?: string
+) {
+  const authHeaders = token ? { Authorization: `Bearer ${token}` } : undefined;
+  const ext = source.mimeType.includes("png")
+    ? "png"
+    : source.mimeType.includes("webp")
+      ? "webp"
+      : "jpg";
+
+  const form = new FormData();
+  form.append(
+    "files",
+    new Blob([new Uint8Array(source.buffer)], { type: source.mimeType }),
+    `source.${ext}`
+  );
+
+  const upRes = await fetch(`${space.baseUrl}/gradio_api/upload`, {
+    method: "POST",
+    headers: authHeaders,
+    body: form,
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!upRes.ok) {
+    throw new Error(`${space.name} upload returned HTTP ${upRes.status}`);
+  }
+  const uploaded = (await upRes.json()) as string[];
+  if (!uploaded?.[0]) {
+    throw new Error(`${space.name} upload returned no path.`);
+  }
+
+  const fileObj = {
+    path: uploaded[0],
+    url: `${space.baseUrl}/gradio_api/file=${uploaded[0]}`,
+    orig_name: `source.${ext}`,
+    mime_type: source.mimeType,
+    size: source.buffer.length,
+    is_stream: false,
+    meta: { _type: "gradio.FileData" },
+  };
+
+  const seed = Math.floor(Math.random() * 1_000_000);
+  const startRes = await fetch(`${space.baseUrl}/gradio_api/call/infer`, {
+    method: "POST",
+    headers: {
+      ...(authHeaders || {}),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      data: space.buildData(fileObj, editPrompt, seed),
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!startRes.ok) {
+    throw new Error(`${space.name} infer returned HTTP ${startRes.status}`);
+  }
+
+  const { event_id } = (await startRes.json()) as { event_id?: string };
+  if (!event_id) {
+    throw new Error(`${space.name} did not return event_id.`);
+  }
+
+  const sseRes = await fetch(
+    `${space.baseUrl}/gradio_api/call/infer/${event_id}`,
+    {
+      headers: authHeaders,
+      signal: AbortSignal.timeout(45_000),
+    }
+  );
+  if (!sseRes.ok) {
+    throw new Error(`${space.name} SSE returned HTTP ${sseRes.status}`);
+  }
+  const sseText = await sseRes.text();
+  if (sseText.includes("event: error")) {
+    throw new Error(`${space.name} returned inference error.`);
+  }
+
+  const urlMatch = sseText.match(/"url":\s*"([^"]+)"/);
+  const fileUrl = urlMatch?.[1];
+  if (!fileUrl) {
+    throw new Error(`${space.name} did not return output image URL.`);
+  }
+
+  const imgRes = await fetch(fileUrl, {
+    headers: authHeaders,
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!imgRes.ok) {
+    throw new Error(`${space.name} download returned HTTP ${imgRes.status}`);
+  }
+  const mimeType = imgRes.headers.get("content-type") || "image/png";
+  const base64 = Buffer.from(await imgRes.arrayBuffer()).toString("base64");
+  return {
+    image: `data:${mimeType};base64,${base64}`,
+    caption: `Edited image for: ${editPrompt}`,
+    provider: `hf-space:${space.name}${token ? "-auth" : ""}`,
+  };
+}
+
+async function editWithCloudflare(
+  editPrompt: string,
+  source: ResolvedImage,
+  mask: ResolvedImage | null,
+  accountId: string,
+  apiToken: string
+) {
+  const model = mask
+    ? "@cf/runwayml/stable-diffusion-v1-5-inpainting"
+    : "@cf/runwayml/stable-diffusion-v1-5-img2img";
+  const payload = mask
+    ? {
+        prompt: editPrompt,
+        image: [...new Uint8Array(source.buffer)],
+        mask: [...new Uint8Array(mask.buffer)],
+        strength: 0.8,
+        num_steps: 20,
+      }
+    : {
+        prompt: editPrompt,
+        image: [...new Uint8Array(source.buffer)],
+        strength: 0.65,
+        num_steps: 20,
+      };
+
+  const response = await fetch(
+    `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${model}`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(35_000),
+    }
+  );
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new Error(text || `Cloudflare AI edit returned HTTP ${response.status}`);
+  }
+  const contentType = response.headers.get("content-type") || "image/png";
+  const base64 = Buffer.from(await response.arrayBuffer()).toString("base64");
+  return {
+    image: `data:${contentType};base64,${base64}`,
+    caption: `Edited image for: ${editPrompt}`,
+    provider: mask ? "cloudflare:sd-inpainting" : "cloudflare:sd-img2img",
+  };
+}
+
 export async function POST(request: NextRequest) {
   try {
     const authorization = request.headers.get("authorization");
@@ -494,14 +965,24 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
+    const rawSourceImage =
+      typeof body.sourceImage === "string" ? body.sourceImage.trim() : "";
+    const rawMaskImage =
+      typeof body.maskImage === "string" ? body.maskImage.trim() : "";
+    const isEditMode = Boolean(rawSourceImage);
+
     const prompt = String(body.prompt || "")
-      .replace(/^(?:\[Image\]\s*)+/i, "")
+      .replace(/^(?:\[(?:Image|Edit\s*Image)\]\s*)+/i, "")
       .trim();
     const chatId = body.chatId ? String(body.chatId) : null;
-    const rawRatio = String(body.aspectRatio || "1:1");
+    const rawRatio = String(body.aspectRatio || (isEditMode ? "auto" : "1:1"));
     const requestedRatio: AspectRatio =
       rawRatio in ASPECT_DIMENSIONS ? (rawRatio as AspectRatio) : "1:1";
     const aspectRatio = detectAspectRatio(prompt, requestedRatio);
+    const editAspectRatio: AspectRatio | "auto" =
+      rawRatio === "auto" && !/\b(9\s*:\s*16|16\s*:\s*9|4\s*:\s*3|3\s*:\s*4|1\s*:\s*1)\b/i.test(prompt)
+        ? "auto"
+        : aspectRatio;
 
     if (!prompt || prompt.length > 2000) {
       return errorResponse("Image prompt must be 1–2000 characters.", 400);
@@ -573,93 +1054,193 @@ export async function POST(request: NextRequest) {
     const cfAccountId = process.env.CLOUDFLARE_ACCOUNT_ID || "";
     const cfToken = process.env.CLOUDFLARE_API_TOKEN || "";
     const pollinationsKey = process.env.POLLINATIONS_API_KEY || "";
-    const visualPrompt = await enhanceImagePrompt(prompt, geminiKey);
 
     let generated: { image: string; caption: string; provider: string } | null =
       null;
+    let storedSourceUrl: string | undefined;
 
-    // Try configured providers in order, then fall back to free endpoints.
-    if (pollinationsKey) {
+    if (isEditMode) {
+      let resolvedSource: ResolvedImage;
+      let resolvedMask: ResolvedImage | null = null;
       try {
-        generated = await generateWithPollinations(
-          visualPrompt,
-          aspectRatio,
-          pollinationsKey
-        );
-      } catch (polErr) {
-        console.warn("Authenticated Pollinations fallback triggered:", polErr);
-      }
-    }
-
-    if (!generated && cfAccountId && cfToken) {
-      try {
-        generated = await generateWithCloudflare(
-          visualPrompt,
-          cfAccountId,
-          cfToken
-        );
-      } catch (cfErr) {
-        console.warn("Cloudflare image fallback triggered:", cfErr);
-      }
-    }
-
-    if (!generated) {
-      try {
-        generated = await generateWithZImageTurbo(
-          visualPrompt,
-          aspectRatio,
-          hfToken
-        );
-      } catch (zErr) {
-        console.warn("Z-Image-Turbo fallback triggered:", zErr);
-      }
-    }
-
-    if (!generated) {
-      try {
-        generated = await generateWithFluxSchnellSpace(
-          visualPrompt,
-          aspectRatio,
-          hfToken
-        );
-      } catch (fluxErr) {
-        console.warn("FLUX.1-schnell HF Spaces fallback triggered:", fluxErr);
-      }
-    }
-
-    if (!generated && hfToken) {
-      try {
-        generated = await generateWithHuggingFace(
-          visualPrompt,
-          aspectRatio,
-          hfToken
-        );
-      } catch (hfErr) {
-        console.warn("Hugging Face image fallback triggered:", hfErr);
-      }
-    }
-
-    if (!generated && geminiKey) {
-      try {
-        generated = await generateWithGemini(
-          visualPrompt,
-          aspectRatio,
-          geminiKey
-        );
-      } catch (gemErr) {
-        console.warn("Gemini image fallback triggered:", gemErr);
-      }
-    }
-
-    if (!generated) {
-      try {
-        generated = await generateWithPollinations(visualPrompt, aspectRatio);
-      } catch (freeErr) {
-        console.warn("All image providers unavailable:", freeErr);
+        resolvedSource = await resolveImageInput(rawSourceImage);
+        if (rawMaskImage) {
+          resolvedMask = await resolveImageInput(rawMaskImage);
+        }
+      } catch (imgErr) {
         return errorResponse(
-          "Image GPU servers are busy right now. Please tap Regenerate in a few seconds.",
+          imgErr instanceof Error ? imgErr.message : "Invalid source image.",
+          400
+        );
+      }
+
+      storedSourceUrl = resolvedSource.publicUrl
+        ? resolvedSource.publicUrl
+        : await persistDataUrlToStorage(
+            resolvedSource.dataUrl,
+            authData.user.id,
+            "images"
+          );
+
+      const editInstruction = await enhanceEditPrompt(prompt, geminiKey);
+
+      if (geminiKey) {
+        try {
+          generated = await editWithGemini(
+            editInstruction,
+            resolvedSource,
+            resolvedMask,
+            editAspectRatio,
+            geminiKey
+          );
+        } catch (gemEditErr) {
+          console.warn("Gemini image edit fallback triggered:", gemEditErr);
+        }
+      }
+
+      if (
+        !generated &&
+        pollinationsKey &&
+        storedSourceUrl.startsWith("https://")
+      ) {
+        try {
+          generated = await editWithPollinations(
+            editInstruction,
+            storedSourceUrl,
+            editAspectRatio,
+            pollinationsKey
+          );
+        } catch (polEditErr) {
+          console.warn("Pollinations image edit fallback triggered:", polEditErr);
+        }
+      }
+
+      if (!generated) {
+        for (const space of GRADIO_EDIT_SPACES) {
+          for (const spaceToken of [undefined, hfToken || undefined]) {
+            try {
+              generated = await runGradioImageEditSpace(
+                space,
+                resolvedSource,
+                editInstruction,
+                spaceToken
+              );
+              break;
+            } catch (spaceErr) {
+              console.warn(`Image edit space ${space.name} failed:`, spaceErr);
+            }
+            if (!hfToken) break;
+          }
+          if (generated) break;
+        }
+      }
+
+      if (!generated && cfAccountId && cfToken) {
+        try {
+          generated = await editWithCloudflare(
+            editInstruction,
+            resolvedSource,
+            resolvedMask,
+            cfAccountId,
+            cfToken
+          );
+        } catch (cfEditErr) {
+          console.warn("Cloudflare image edit fallback triggered:", cfEditErr);
+        }
+      }
+
+      if (!generated) {
+        return errorResponse(
+          "AI image edit servers are busy right now. Try again in a moment, or use Studio Edit to adjust, crop, draw, and save locally.",
           503
         );
+      }
+    } else {
+      const visualPrompt = await enhanceImagePrompt(prompt, geminiKey);
+
+      // Try configured providers in order, then fall back to free endpoints.
+      if (pollinationsKey) {
+        try {
+          generated = await generateWithPollinations(
+            visualPrompt,
+            aspectRatio,
+            pollinationsKey
+          );
+        } catch (polErr) {
+          console.warn("Authenticated Pollinations fallback triggered:", polErr);
+        }
+      }
+
+      if (!generated && cfAccountId && cfToken) {
+        try {
+          generated = await generateWithCloudflare(
+            visualPrompt,
+            cfAccountId,
+            cfToken
+          );
+        } catch (cfErr) {
+          console.warn("Cloudflare image fallback triggered:", cfErr);
+        }
+      }
+
+      if (!generated) {
+        try {
+          generated = await generateWithZImageTurbo(
+            visualPrompt,
+            aspectRatio,
+            hfToken
+          );
+        } catch (zErr) {
+          console.warn("Z-Image-Turbo fallback triggered:", zErr);
+        }
+      }
+
+      if (!generated) {
+        try {
+          generated = await generateWithFluxSchnellSpace(
+            visualPrompt,
+            aspectRatio,
+            hfToken
+          );
+        } catch (fluxErr) {
+          console.warn("FLUX.1-schnell HF Spaces fallback triggered:", fluxErr);
+        }
+      }
+
+      if (!generated && hfToken) {
+        try {
+          generated = await generateWithHuggingFace(
+            visualPrompt,
+            aspectRatio,
+            hfToken
+          );
+        } catch (hfErr) {
+          console.warn("Hugging Face image fallback triggered:", hfErr);
+        }
+      }
+
+      if (!generated && geminiKey) {
+        try {
+          generated = await generateWithGemini(
+            visualPrompt,
+            aspectRatio,
+            geminiKey
+          );
+        } catch (gemErr) {
+          console.warn("Gemini image fallback triggered:", gemErr);
+        }
+      }
+
+      if (!generated) {
+        try {
+          generated = await generateWithPollinations(visualPrompt, aspectRatio);
+        } catch (freeErr) {
+          console.warn("All image providers unavailable:", freeErr);
+          return errorResponse(
+            "Image GPU servers are busy right now. Please tap Regenerate in a few seconds.",
+            503
+          );
+        }
       }
     }
 
@@ -668,11 +1249,23 @@ export async function POST(request: NextRequest) {
       authData.user.id,
       "images"
     );
-    const displayCaption = `Generated image for: ${prompt}`;
+    const displayCaption = isEditMode
+      ? `Edited image for: ${prompt}`
+      : `Generated image for: ${prompt}`;
+
+    const userHistoryEntry: Message = isEditMode
+      ? {
+          role: "user",
+          content: `[Edit Image] ${prompt}`,
+          ...(storedSourceUrl && !storedSourceUrl.startsWith("data:")
+            ? { image: storedSourceUrl }
+            : {}),
+        }
+      : { role: "user", content: `[Image] ${prompt}` };
 
     const newHistory: Message[] = [
       ...history,
-      { role: "user", content: `[Image] ${prompt}` },
+      userHistoryEntry,
       { role: "assistant", content: displayCaption, image: storedImageUrl },
     ];
 
@@ -696,7 +1289,7 @@ export async function POST(request: NextRequest) {
         .from("conversations")
         .insert({
           user_id: authData.user.id,
-          title: `🎨 ${prompt.slice(0, 65)}`,
+          title: `${isEditMode ? "🪄" : "🎨"} ${prompt.slice(0, 65)}`,
           messages: newHistory,
         })
         .select("id")
@@ -714,6 +1307,8 @@ export async function POST(request: NextRequest) {
       success: true,
       chatId: savedChatId,
       image: storedImageUrl,
+      sourceImage: storedSourceUrl,
+      edited: isEditMode,
       caption: displayCaption,
       prompt,
       provider: generated.provider,

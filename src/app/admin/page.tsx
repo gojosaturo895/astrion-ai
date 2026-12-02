@@ -15,7 +15,11 @@ type Message = {
 type AdminUser = {
   id: string;
   email: string;
+  name?: string | null;
   confirmed: boolean;
+  adminApproved: boolean;
+  approvedAt?: string | null;
+  isNew: boolean;
   createdAt: string;
   lastSignInAt: string | null;
   conversationCount: number;
@@ -42,6 +46,8 @@ type AdminConversation = {
 type AdminStats = {
   totalUsers: number;
   confirmedUsers: number;
+  pendingUsers?: number;
+  newUsers?: number;
   totalConversations: number;
   totalUserPrompts: number;
   totalMessages: number;
@@ -68,11 +74,15 @@ export default function AdminPage() {
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [conversations, setConversations] = useState<AdminConversation[]>([]);
 
-  const [tab, setTab] = useState<"chats" | "users">("chats");
+  const [tab, setTab] = useState<"users" | "chats">("users");
+  const [userFilter, setUserFilter] = useState<"all" | "pending" | "pro" | "free">("all");
+  const [proDurationDays, setProDurationDays] = useState<number>(30);
   const [search, setSearch] = useState("");
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [expandedChatId, setExpandedChatId] = useState<string | null>(null);
+  const [loadingChatId, setLoadingChatId] = useState<string | null>(null);
   const [togglingUserId, setTogglingUserId] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState("");
 
   useEffect(() => {
     let mounted = true;
@@ -96,19 +106,38 @@ export default function AdminPage() {
     };
   }, [supabase]);
 
+  const fetchWithAdminAuth = useCallback(
+    async (url: string, init?: RequestInit) => {
+      const { data: sessionData, error: sessionError } =
+        await supabase.auth.getSession();
+      if (sessionError || !sessionData.session) {
+        throw new Error("Please sign in first.");
+      }
+
+      const doFetch = (token: string) =>
+        fetch(url, {
+          ...init,
+          headers: {
+            ...(init?.headers || {}),
+            Authorization: `Bearer ${token}`,
+          },
+        });
+
+      let response = await doFetch(sessionData.session.access_token);
+      if (response.status === 401) {
+        const refreshed = await supabase.auth.refreshSession().catch(() => null);
+        const freshToken = refreshed?.data?.session?.access_token;
+        if (freshToken) {
+          response = await doFetch(freshToken);
+        }
+      }
+      return response;
+    },
+    [supabase]
+  );
+
   const fetchAdminPayload = useCallback(async () => {
-    const { data: sessionData, error: sessionError } =
-      await supabase.auth.getSession();
-    if (sessionError || !sessionData.session) {
-      throw new Error("Please sign in first.");
-    }
-
-    const response = await fetch("/api/admin", {
-      headers: {
-        Authorization: `Bearer ${sessionData.session.access_token}`,
-      },
-    });
-
+    const response = await fetchWithAdminAuth("/api/admin");
     const data = await response.json();
     if (!response.ok) {
       throw new Error(data.error || "Could not load admin panel.");
@@ -119,7 +148,7 @@ export default function AdminPage() {
       users: AdminUser[];
       conversations: AdminConversation[];
     };
-  }, [supabase]);
+  }, [fetchWithAdminAuth]);
 
   const loadAdminData = useCallback(async () => {
     setLoading(true);
@@ -160,14 +189,31 @@ export default function AdminPage() {
 
   const query = search.trim().toLowerCase();
 
+  const pendingUsers = useMemo(
+    () => users.filter((u) => !u.confirmed || !u.adminApproved || u.isNew),
+    [users]
+  );
+
+  const needsApprovalUsers = useMemo(
+    () => users.filter((u) => !u.confirmed || !u.adminApproved),
+    [users]
+  );
+
   const filteredUsers = useMemo(() => {
-    if (!query) return users;
-    return users.filter(
-      (u) =>
+    return users.filter((u) => {
+      if (userFilter === "pending" && u.confirmed && u.adminApproved && !u.isNew) {
+        return false;
+      }
+      if (userFilter === "pro" && !u.videoPro) return false;
+      if (userFilter === "free" && u.videoPro) return false;
+      if (!query) return true;
+      return (
         u.email.toLowerCase().includes(query) ||
+        (u.name || "").toLowerCase().includes(query) ||
         u.id.toLowerCase().includes(query)
-    );
-  }, [users, query]);
+      );
+    });
+  }, [users, userFilter, query]);
 
   const filteredConversations = useMemo(() => {
     return conversations.filter((conv) => {
@@ -183,57 +229,104 @@ export default function AdminPage() {
     });
   }, [conversations, selectedUserId, query]);
 
-  async function toggleVideoPro(target: AdminUser) {
+  async function toggleExpandChat(conv: AdminConversation) {
+    if (expandedChatId === conv.id) {
+      setExpandedChatId(null);
+      return;
+    }
+    setExpandedChatId(conv.id);
+    if (conv.messages.length > 0) return;
+
+    setLoadingChatId(conv.id);
+    try {
+      const res = await fetchWithAdminAuth(
+        `/api/admin?chatId=${encodeURIComponent(conv.id)}`
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Could not load chat messages.");
+      }
+      const loadedMsgs = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === conv.id
+            ? {
+                ...c,
+                messages: loadedMsgs,
+                messageCount: loadedMsgs.length,
+              }
+            : c
+        )
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Could not load chat.");
+    } finally {
+      setLoadingChatId(null);
+    }
+  }
+
+  async function runUserAction(
+    target: AdminUser,
+    action: "approve" | "make_pro" | "approve_and_pro" | "revoke_pro"
+  ) {
     setTogglingUserId(target.id);
     setError("");
+    setActionNotice("");
     try {
-      const { data: sessionData, error: sessionError } =
-        await supabase.auth.getSession();
-      if (sessionError || !sessionData.session) {
-        throw new Error("Please sign in first.");
-      }
-
-      const nextPro = !target.videoPro;
-      const response = await fetch("/api/admin", {
+      const response = await fetchWithAdminAuth("/api/admin", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${sessionData.session.access_token}`,
         },
         body: JSON.stringify({
           userId: target.id,
-          enablePro: nextPro,
-          days: 30,
+          action,
+          days: proDurationDays,
+          lifetime: proDurationDays === 0,
         }),
       });
       const result = await response.json();
       if (!response.ok) {
-        throw new Error(result.error || "Could not update user plan.");
+        throw new Error(result.error || "Could not update user.");
       }
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.id === target.id
-            ? {
-                ...u,
-                videoPro: nextPro,
-                videoProExpiresAt: result.expiresAt || null,
-              }
-            : u
-        )
+
+      const nextUsers = users.map((u) =>
+        u.id === target.id
+          ? {
+              ...u,
+              confirmed: Boolean(result.confirmed),
+              adminApproved: Boolean(result.adminApproved),
+              approvedAt: result.approvedAt || u.approvedAt || null,
+              videoPro: Boolean(result.videoPro),
+              videoProExpiresAt: result.expiresAt || null,
+            }
+          : u
       );
+      setUsers(nextUsers);
       setStats((prev) =>
         prev
           ? {
               ...prev,
-              videoProUsers: Math.max(
-                0,
-                (prev.videoProUsers ?? 0) + (nextPro ? 1 : -1)
-              ),
+              confirmedUsers: nextUsers.filter((u) => u.confirmed).length,
+              pendingUsers: nextUsers.filter(
+                (u) => !u.confirmed || !u.adminApproved
+              ).length,
+              videoProUsers: nextUsers.filter((u) => u.videoPro).length,
             }
           : prev
       );
+
+      const actionLabel =
+        action === "approve"
+          ? `Approved ${target.email}`
+          : action === "approve_and_pro"
+            ? `Approved & activated Pro for ${target.email}`
+            : action === "make_pro"
+              ? `Activated Pro for ${target.email}`
+              : `Revoked Pro for ${target.email}`;
+      setActionNotice(actionLabel);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Could not update plan.");
+      setError(err instanceof Error ? err.message : "Could not update user.");
     } finally {
       setTogglingUserId(null);
     }
@@ -294,11 +387,28 @@ export default function AdminPage() {
         </div>
       )}
 
+      {actionNotice && (
+        <div className="admin-success">
+          <span>✓ {actionNotice}</span>
+          <button type="button" onClick={() => setActionNotice("")}>
+            ×
+          </button>
+        </div>
+      )}
+
+      {!stats && !error && (
+        <div className="admin-empty-box">Loading users and admin records...</div>
+      )}
+
       {stats && (
         <section className="admin-stats">
           <div className="admin-stat-card">
             <span>TOTAL USERS</span>
             <strong>{stats.totalUsers}</strong>
+          </div>
+          <div className="admin-stat-card">
+            <span>NEEDS APPROVAL</span>
+            <strong>{needsApprovalUsers.length}</strong>
           </div>
           <div className="admin-stat-card">
             <span>VIDEO PRO ($10/MO)</span>
@@ -308,10 +418,6 @@ export default function AdminPage() {
             <span>CONVERSATIONS</span>
             <strong>{stats.totalConversations}</strong>
           </div>
-          <div className="admin-stat-card">
-            <span>USER CHAT PROMPTS</span>
-            <strong>{stats.totalUserPrompts}</strong>
-          </div>
         </section>
       )}
 
@@ -319,17 +425,20 @@ export default function AdminPage() {
         <div className="admin-tabs">
           <button
             type="button"
-            className={`admin-tab ${tab === "chats" ? "active" : ""}`}
-            onClick={() => setTab("chats")}
-          >
-            Chat Searches &amp; Data ({filteredConversations.length})
-          </button>
-          <button
-            type="button"
             className={`admin-tab ${tab === "users" ? "active" : ""}`}
             onClick={() => setTab("users")}
           >
             Users ({filteredUsers.length})
+            {needsApprovalUsers.length > 0 && (
+              <span className="admin-tab-count">{needsApprovalUsers.length}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            className={`admin-tab ${tab === "chats" ? "active" : ""}`}
+            onClick={() => setTab("chats")}
+          >
+            Chat Searches &amp; Data ({filteredConversations.length})
           </button>
         </div>
 
@@ -358,82 +467,178 @@ export default function AdminPage() {
       )}
 
       {tab === "users" ? (
-        <section className="admin-table-wrap">
-          <table className="admin-table">
-            <thead>
-              <tr>
-                <th>Email</th>
-                <th>Status</th>
-                <th>Video Plan ($10/mo)</th>
-                <th>Conversations</th>
-                <th>Prompts</th>
-                <th>Joined</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredUsers.map((u) => (
-                <tr key={u.id}>
-                  <td>{u.email}</td>
-                  <td>
-                    <span
-                      className={`admin-badge ${
-                        u.confirmed ? "ok" : "pending"
-                      }`}
-                    >
-                      {u.confirmed ? "Confirmed" : "Pending"}
-                    </span>
-                  </td>
-                  <td>
-                    <span className={`admin-badge ${u.videoPro ? "ok" : "pending"}`}>
-                      {u.videoProAdmin
-                        ? "Admin (Free Pro)"
-                        : u.videoPro
-                          ? "Video Pro ($10/mo)"
-                          : "Free"}
-                    </span>
-                  </td>
-                  <td>{u.conversationCount}</td>
-                  <td>{u.promptCount}</td>
-                  <td>{formatDate(u.createdAt)}</td>
-                  <td style={{ display: "flex", gap: 6 }}>
-                    {!u.videoProAdmin && (
-                      <button
-                        type="button"
-                        className={`admin-mini-btn ${u.videoPro ? "active" : ""}`}
-                        disabled={togglingUserId === u.id}
-                        onClick={() => void toggleVideoPro(u)}
-                      >
-                        {togglingUserId === u.id
-                          ? "Updating..."
-                          : u.videoPro
-                            ? "Revoke Pro"
-                            : "Activate $10/mo"}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="admin-mini-btn"
-                      onClick={() => {
-                        setSelectedUserId(u.id);
-                        setTab("chats");
-                      }}
-                    >
-                      View Chats
-                    </button>
-                  </td>
-                </tr>
+        <>
+          <div className="admin-user-controls">
+            <div className="admin-filter-pills">
+              {(
+                [
+                  { id: "all", label: `All Users (${users.length})` },
+                  { id: "pending", label: `🆕 New & Pending (${pendingUsers.length})` },
+                  { id: "pro", label: `⭐ Pro (${users.filter((u) => u.videoPro).length})` },
+                  { id: "free", label: `Free (${users.filter((u) => !u.videoPro).length})` },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  className={`admin-pill-btn ${userFilter === f.id ? "active" : ""}`}
+                  onClick={() => setUserFilter(f.id)}
+                >
+                  {f.label}
+                </button>
               ))}
-              {filteredUsers.length === 0 && (
+            </div>
+
+            <label className="admin-duration-select">
+              <span>Pro Duration:</span>
+              <select
+                value={proDurationDays}
+                onChange={(e) => setProDurationDays(Number(e.target.value))}
+              >
+                <option value={30}>30 Days</option>
+                <option value={90}>90 Days</option>
+                <option value={365}>1 Year</option>
+                <option value={0}>Lifetime</option>
+              </select>
+            </label>
+          </div>
+
+          <section className="admin-table-wrap">
+            <table className="admin-table">
+              <thead>
                 <tr>
-                  <td colSpan={7} className="admin-empty">
-                    No matching users found.
-                  </td>
+                  <th>User / Email</th>
+                  <th>Approval Status</th>
+                  <th>Plan</th>
+                  <th>Chats / Prompts</th>
+                  <th>Joined</th>
+                  <th>Actions</th>
                 </tr>
-              )}
-            </tbody>
-          </table>
-        </section>
+              </thead>
+              <tbody>
+                {filteredUsers.map((u) => {
+                  const needsApproval = !u.confirmed || !u.adminApproved;
+                  const busy = togglingUserId === u.id;
+                  return (
+                    <tr key={u.id} className={needsApproval ? "admin-row-pending" : ""}>
+                      <td>
+                        <div className="admin-user-cell">
+                          <span className="admin-user-email">
+                            {u.email}
+                            {u.isNew && <span className="admin-new-tag">NEW</span>}
+                          </span>
+                          {u.name && <span className="admin-user-sub">{u.name}</span>}
+                          <span className="admin-user-sub">
+                            Last sign in: {formatDate(u.lastSignInAt)}
+                          </span>
+                        </div>
+                      </td>
+                      <td>
+                        <span
+                          className={`admin-badge ${
+                            needsApproval ? "pending" : "ok"
+                          }`}
+                        >
+                          {!u.confirmed
+                            ? "Pending Email"
+                            : !u.adminApproved
+                              ? "Needs Approval"
+                              : "✓ Approved"}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="admin-user-cell">
+                          <span className={`admin-badge ${u.videoPro ? "ok" : "pending"}`}>
+                            {u.videoProAdmin
+                              ? "Admin (Free Pro)"
+                              : u.videoPro
+                                ? "⭐ Pro User"
+                                : "Free"}
+                          </span>
+                          {u.videoPro && !u.videoProAdmin && (
+                            <span className="admin-user-sub">
+                              {u.videoProExpiresAt
+                                ? `Expires: ${formatDate(u.videoProExpiresAt)}`
+                                : "Lifetime Pro"}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td>
+                        {u.conversationCount} chats · {u.promptCount} prompts
+                      </td>
+                      <td>{formatDate(u.createdAt)}</td>
+                      <td>
+                        <div className="admin-row-actions">
+                          {needsApproval && (
+                            <button
+                              type="button"
+                              className="admin-mini-btn approve"
+                              disabled={busy}
+                              onClick={() => void runUserAction(u, "approve")}
+                            >
+                              {busy ? "Updating..." : "✓ Approve"}
+                            </button>
+                          )}
+                          {needsApproval && !u.videoPro && !u.videoProAdmin && (
+                            <button
+                              type="button"
+                              className="admin-mini-btn pro"
+                              disabled={busy}
+                              onClick={() =>
+                                void runUserAction(u, "approve_and_pro")
+                              }
+                            >
+                              {busy ? "..." : "✓ Approve & Pro"}
+                            </button>
+                          )}
+                          {!u.videoProAdmin && (
+                            <button
+                              type="button"
+                              className={`admin-mini-btn ${
+                                u.videoPro ? "active" : "pro"
+                              }`}
+                              disabled={busy}
+                              onClick={() =>
+                                void runUserAction(
+                                  u,
+                                  u.videoPro ? "revoke_pro" : "make_pro"
+                                )
+                              }
+                            >
+                              {busy
+                                ? "Updating..."
+                                : u.videoPro
+                                  ? "Revoke Pro"
+                                  : "⭐ Make Pro"}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="admin-mini-btn"
+                            onClick={() => {
+                              setSelectedUserId(u.id);
+                              setTab("chats");
+                            }}
+                          >
+                            View Chats
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {filteredUsers.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="admin-empty">
+                      No matching users found.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </section>
+        </>
       ) : (
         <section className="admin-chats">
           {filteredConversations.map((conv) => {
@@ -445,35 +650,34 @@ export default function AdminPage() {
                     <div className="admin-chat-user">{conv.userEmail}</div>
                     <h2 className="admin-chat-title">{conv.title}</h2>
                     <div className="admin-chat-meta">
-                      {conv.userPrompts.length} user prompts ·{" "}
-                      {conv.messageCount} total messages · Updated{" "}
-                      {formatDate(conv.updatedAt)}
+                      Updated {formatDate(conv.updatedAt)}
+                      {conv.messages.length > 0
+                        ? ` · ${conv.messages.length} messages`
+                        : ""}
                     </div>
                   </div>
                   <button
                     type="button"
                     className="admin-mini-btn"
-                    onClick={() =>
-                      setExpandedChatId(isExpanded ? null : conv.id)
-                    }
+                    disabled={loadingChatId === conv.id}
+                    onClick={() => void toggleExpandChat(conv)}
                   >
-                    {isExpanded ? "Hide Full Chat" : "View Full Chat"}
+                    {loadingChatId === conv.id
+                      ? "Loading..."
+                      : isExpanded
+                        ? "Hide Full Chat"
+                        : "View Full Chat"}
                   </button>
                 </div>
 
-                {!isExpanded && conv.userPrompts.length > 0 && (
-                  <div className="admin-prompts-preview">
-                    {conv.userPrompts.map((p, idx) => (
-                      <div className="admin-prompt-chip" key={idx}>
-                        <span>User asked:</span> {p}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
                 {isExpanded && (
                   <div className="admin-thread">
-                    {conv.messages.map((m, idx) => (
+                    {loadingChatId === conv.id && conv.messages.length === 0 ? (
+                      <div className="admin-empty-box">Loading chat messages...</div>
+                    ) : conv.messages.length === 0 ? (
+                      <div className="admin-empty-box">No messages in this conversation.</div>
+                    ) : (
+                      conv.messages.map((m, idx) => (
                       <div
                         key={idx}
                         className={`admin-thread-msg ${
@@ -493,7 +697,8 @@ export default function AdminPage() {
                           />
                         )}
                       </div>
-                    ))}
+                      ))
+                    )}
                   </div>
                 )}
               </article>

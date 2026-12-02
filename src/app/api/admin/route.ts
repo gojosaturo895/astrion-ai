@@ -2,16 +2,19 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { isUserVideoPro } from "@/lib/billing";
 
+export const maxDuration = 60;
+
 type Message = {
   role: "user" | "assistant";
   content: string;
+  image?: string;
 };
 
 type ConversationRow = {
   id: string;
   user_id: string;
   title: string;
-  messages: Message[];
+  messages?: Message[];
   created_at: string;
   updated_at: string;
 };
@@ -26,75 +29,126 @@ function errorResponse(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
 }
 
-export async function GET(request: NextRequest) {
+async function requireAdmin(request: NextRequest) {
   const authorization = request.headers.get("authorization");
-  try {
-    const token = authorization?.startsWith("Bearer ")
-      ? authorization.slice(7)
-      : "";
+  const token = authorization?.startsWith("Bearer ")
+    ? authorization.slice(7)
+    : "";
 
-    if (!token) {
-      return errorResponse("Please sign in first.", 401);
-    }
+  if (!token) {
+    return { error: errorResponse("Please sign in first.", 401) };
+  }
 
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-    const serviceKey =
-      process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
-    const adminEmailsRaw = process.env.ADMIN_EMAILS || "";
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+  const serviceKey =
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
+  const adminEmailsRaw = process.env.ADMIN_EMAILS || "";
 
-    if (!url || !publishableKey) {
-      return errorResponse("Supabase configuration is missing.", 500);
-    }
+  if (!url || !publishableKey) {
+    return { error: errorResponse("Supabase configuration is missing.", 500) };
+  }
 
-    const supabaseUserClient = createClient(url, publishableKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
+  const supabaseUserClient = createClient(url, publishableKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
 
-    const { data: authData, error: authError } =
-      await supabaseUserClient.auth.getUser(token);
+  const { data: authData, error: authError } =
+    await supabaseUserClient.auth.getUser(token);
 
-    if (authError || !authData.user) {
-      return errorResponse("Invalid or expired session.", 401);
-    }
+  if (authError || !authData.user) {
+    return { error: errorResponse("Invalid or expired session.", 401) };
+  }
 
-    const allowedAdmins = adminEmailsRaw
-      .split(",")
-      .map((item) => item.trim().toLowerCase())
-      .filter(Boolean);
+  const allowedAdmins = adminEmailsRaw
+    .split(",")
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
 
-    if (allowedAdmins.length === 0) {
-      return errorResponse(
+  if (allowedAdmins.length === 0) {
+    return {
+      error: errorResponse(
         "Admin panel is not configured yet (ADMIN_EMAILS env var missing).",
         500
-      );
-    }
+      ),
+    };
+  }
 
-    const userEmail = authData.user.email?.toLowerCase() || "";
-    if (!userEmail || !allowedAdmins.includes(userEmail)) {
-      return errorResponse(
+  const adminEmail = authData.user.email?.toLowerCase() || "";
+  if (!adminEmail || !allowedAdmins.includes(adminEmail)) {
+    return {
+      error: errorResponse(
         `Access denied for ${authData.user.email || "this account"}.`,
         403
-      );
-    }
+      ),
+    };
+  }
 
-    if (!serviceKey) {
-      return errorResponse(
+  if (!serviceKey) {
+    return {
+      error: errorResponse(
         "Admin database key is missing (set SUPABASE_SERVICE_ROLE_KEY or SUPABASE_SECRET_KEY).",
         500
-      );
-    }
+      ),
+    };
+  }
 
-    const supabaseAdmin = createClient(url, serviceKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
+  const supabaseAdmin = createClient(url, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  return { error: null, adminEmail, supabaseAdmin };
+}
+
+export async function GET(request: NextRequest) {
+  try {
+    const auth = await requireAdmin(request);
+    if (auth.error || !auth.supabaseAdmin) return auth.error!;
+    const { supabaseAdmin } = auth;
+
+    const chatId = request.nextUrl.searchParams.get("chatId")?.trim() || "";
+    if (chatId) {
+      if (!/^[0-9a-f-]{36}$/i.test(chatId)) {
+        return errorResponse("Invalid conversation ID.", 400);
+      }
+
+      const { data: conv, error: convErr } = await supabaseAdmin
+        .from("conversations")
+        .select("id, user_id, title, messages, created_at, updated_at")
+        .eq("id", chatId)
+        .maybeSingle();
+
+      if (convErr) {
+        console.error("Admin single chat error:", convErr);
+        return errorResponse("Could not load chat messages.", 500);
+      }
+
+      if (!conv) {
+        return errorResponse("Conversation not found.", 404);
+      }
+
+      const rawMsgs = Array.isArray(conv.messages) ? conv.messages : [];
+      const sanitizedMsgs = rawMsgs.map((m: Message) => ({
+        role: m.role,
+        content: typeof m.content === "string" ? m.content : "",
+        ...(typeof m.image === "string" &&
+        (!m.image.startsWith("data:") || m.image.length <= 1_200_000)
+          ? { image: m.image }
+          : {}),
+      }));
+
+      return NextResponse.json({
+        id: conv.id,
+        messages: sanitizedMsgs,
+      });
+    }
 
     const [usersResult, conversationsResult, rateLimitsResult] =
       await Promise.all([
         supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 }),
         supabaseAdmin
           .from("conversations")
-          .select("id, user_id, title, messages, created_at, updated_at")
+          .select("id, user_id, title, created_at, updated_at")
           .order("updated_at", { ascending: false })
           .limit(500),
         supabaseAdmin
@@ -131,24 +185,12 @@ export async function GET(request: NextRequest) {
       { conversations: number; prompts: number }
     >();
 
-    let totalUserPrompts = 0;
-    let totalMessages = 0;
-
     const formattedConversations = conversations.map((conv) => {
-      const msgs = Array.isArray(conv.messages) ? conv.messages : [];
-      const userPrompts = msgs
-        .filter((m) => m.role === "user")
-        .map((m) => m.content);
-
-      totalUserPrompts += userPrompts.length;
-      totalMessages += msgs.length;
-
       const current = statsByUser.get(conv.user_id) || {
         conversations: 0,
         prompts: 0,
       };
       current.conversations += 1;
-      current.prompts += userPrompts.length;
       statsByUser.set(conv.user_id, current);
 
       return {
@@ -158,11 +200,20 @@ export async function GET(request: NextRequest) {
         title: conv.title,
         createdAt: conv.created_at,
         updatedAt: conv.updated_at,
-        messageCount: msgs.length,
-        userPrompts,
-        messages: msgs,
+        messageCount: 0,
+        userPrompts: [] as string[],
+        messages: [] as Message[],
       };
     });
+
+    const totalUserPrompts = rateLimits.reduce(
+      (sum, row) => sum + (row.request_count || 0),
+      0
+    );
+    const totalMessages = formattedConversations.length;
+
+    const nowMs = Date.now();
+    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
 
     const formattedUsers = authUsers
       .map((u) => {
@@ -172,10 +223,28 @@ export async function GET(request: NextRequest) {
         };
         const rl = rateByUserId.get(u.id);
         const videoPlan = isUserVideoPro(u);
+        const confirmed = Boolean(u.email_confirmed_at || u.confirmed_at);
+        const adminApproved = Boolean(u.app_metadata?.account_approved);
+        const createdMs = new Date(u.created_at).getTime();
+        const isNew = Number.isFinite(createdMs) && nowMs - createdMs <= sevenDaysMs;
+        const fullName =
+          typeof u.user_metadata?.full_name === "string"
+            ? u.user_metadata.full_name
+            : typeof u.user_metadata?.name === "string"
+              ? u.user_metadata.name
+              : null;
+
         return {
           id: u.id,
           email: u.email || "(no email)",
-          confirmed: Boolean(u.email_confirmed_at || u.confirmed_at),
+          name: fullName,
+          confirmed,
+          adminApproved,
+          approvedAt:
+            typeof u.app_metadata?.approved_at === "string"
+              ? u.app_metadata.approved_at
+              : null,
+          isNew,
           createdAt: u.created_at,
           lastSignInAt: u.last_sign_in_at || null,
           conversationCount: userStats.conversations,
@@ -196,6 +265,10 @@ export async function GET(request: NextRequest) {
       stats: {
         totalUsers: formattedUsers.length,
         confirmedUsers: formattedUsers.filter((u) => u.confirmed).length,
+        pendingUsers: formattedUsers.filter(
+          (u) => !u.confirmed || !u.adminApproved
+        ).length,
+        newUsers: formattedUsers.filter((u) => u.isNew).length,
         totalConversations: formattedConversations.length,
         totalUserPrompts,
         totalMessages,
@@ -211,55 +284,28 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const authorization = request.headers.get("authorization");
   try {
-    const token = authorization?.startsWith("Bearer ")
-      ? authorization.slice(7)
-      : "";
-    if (!token) {
-      return errorResponse("Please sign in first.", 401);
-    }
-
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-    const serviceKey =
-      process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
-    const adminEmailsRaw = process.env.ADMIN_EMAILS || "";
-
-    if (!url || !publishableKey || !serviceKey) {
-      return errorResponse("Admin Supabase configuration is missing.", 500);
-    }
-
-    const supabaseUserClient = createClient(url, publishableKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
-    const { data: authData, error: authError } =
-      await supabaseUserClient.auth.getUser(token);
-    if (authError || !authData.user) {
-      return errorResponse("Invalid or expired session.", 401);
-    }
-
-    const allowedAdmins = adminEmailsRaw
-      .split(",")
-      .map((item) => item.trim().toLowerCase())
-      .filter(Boolean);
-    const adminEmail = authData.user.email?.toLowerCase() || "";
-    if (!adminEmail || !allowedAdmins.includes(adminEmail)) {
-      return errorResponse("Admin access denied.", 403);
-    }
+    const auth = await requireAdmin(request);
+    if (auth.error || !auth.supabaseAdmin) return auth.error!;
+    const { adminEmail, supabaseAdmin } = auth;
 
     const body = await request.json();
     const targetUserId = String(body.userId || "").trim();
-    const enablePro = Boolean(body.enablePro);
-    const days = Math.min(365, Math.max(1, Number(body.days) || 30));
+    const rawAction = typeof body.action === "string" ? body.action.trim() : "";
+    const action =
+      rawAction || (body.enablePro ? "make_pro" : "revoke_pro");
+    const lifetime = Boolean(body.lifetime) || Number(body.days) === 0;
+    const days = lifetime ? 0 : Math.min(3650, Math.max(1, Number(body.days) || 30));
 
     if (!/^[0-9a-f-]{36}$/i.test(targetUserId)) {
       return errorResponse("Invalid user ID.", 400);
     }
 
-    const supabaseAdmin = createClient(url, serviceKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
+    if (
+      !["approve", "make_pro", "approve_and_pro", "revoke_pro"].includes(action)
+    ) {
+      return errorResponse("Unsupported admin action.", 400);
+    }
 
     const { data: existingUser, error: getErr } =
       await supabaseAdmin.auth.admin.getUserById(targetUserId);
@@ -267,34 +313,81 @@ export async function POST(request: NextRequest) {
       return errorResponse("User not found.", 404);
     }
 
-    const expiresAt = enablePro
-      ? new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
-      : null;
+    const currentMeta = existingUser.user.app_metadata || {};
+    const shouldApprove = action === "approve" || action === "approve_and_pro";
+    const shouldEnablePro = action === "make_pro" || action === "approve_and_pro";
+    const shouldRevokePro = action === "revoke_pro";
 
-    const { error: updateErr } = await supabaseAdmin.auth.admin.updateUserById(
-      targetUserId,
-      {
-        app_metadata: {
-          ...(existingUser.user.app_metadata || {}),
-          video_plan: enablePro ? "pro" : "free",
-          video_plan_expires_at: expiresAt,
-        },
-      }
-    );
+    const nextMeta: Record<string, unknown> = { ...currentMeta };
+    const nowIso = new Date().toISOString();
+
+    if (shouldApprove) {
+      nextMeta.account_approved = true;
+      nextMeta.approved_at = nowIso;
+      nextMeta.approved_by = adminEmail;
+    }
+
+    let nextExpiresAt: string | null =
+      typeof currentMeta.video_plan_expires_at === "string"
+        ? currentMeta.video_plan_expires_at
+        : null;
+
+    if (shouldEnablePro) {
+      nextExpiresAt = lifetime
+        ? null
+        : new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+      nextMeta.video_plan = "pro";
+      nextMeta.video_plan_expires_at = nextExpiresAt;
+    } else if (shouldRevokePro) {
+      nextExpiresAt = null;
+      nextMeta.video_plan = "free";
+      nextMeta.video_plan_expires_at = null;
+    }
+
+    const updateAttributes: {
+      app_metadata: Record<string, unknown>;
+      email_confirm?: boolean;
+    } = {
+      app_metadata: nextMeta,
+    };
+
+    if (shouldApprove) {
+      updateAttributes.email_confirm = true;
+    }
+
+    const { data: updatedData, error: updateErr } =
+      await supabaseAdmin.auth.admin.updateUserById(
+        targetUserId,
+        updateAttributes
+      );
 
     if (updateErr) {
-      console.error("Failed to update user Video Pro plan:", updateErr);
-      return errorResponse("Could not update subscription.", 500);
+      console.error("Failed to update user:", updateErr);
+      return errorResponse("Could not update user record.", 500);
     }
+
+    const updatedUser = updatedData.user || existingUser.user;
+    const planAfter = isUserVideoPro({
+      email: updatedUser.email,
+      app_metadata: nextMeta,
+    });
 
     return NextResponse.json({
       success: true,
       userId: targetUserId,
-      videoPro: enablePro,
-      expiresAt,
+      confirmed: Boolean(
+        shouldApprove ||
+          updatedUser.email_confirmed_at ||
+          updatedUser.confirmed_at
+      ),
+      adminApproved: Boolean(nextMeta.account_approved),
+      approvedAt:
+        typeof nextMeta.approved_at === "string" ? nextMeta.approved_at : null,
+      videoPro: planAfter.isPro,
+      expiresAt: planAfter.expiresAt,
     });
   } catch (error) {
-    console.error("Admin subscription toggle error:", error);
-    return errorResponse("Failed to update subscription.", 500);
+    console.error("Admin user update error:", error);
+    return errorResponse("Failed to update user record.", 500);
   }
 }

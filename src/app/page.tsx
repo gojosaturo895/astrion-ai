@@ -11,6 +11,7 @@ import {
 } from "react";
 import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
+import ImageEditorModal from "@/components/ImageEditorModal";
 
 type McqQuestion = {
   question: string;
@@ -223,6 +224,28 @@ function isImageIntent(text: string): boolean {
     return true;
   }
   return VISUAL_ACTION_START.test(trimmed);
+}
+
+function isImageEditIntent(text: string, hasImageContext: boolean): boolean {
+  if (!hasImageContext) return false;
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (isMcqIntent(trimmed) || isVideoIntent(trimmed)) {
+    return false;
+  }
+  const hasExplicitEditVerb =
+    /\b(edit|modify|change|replace|remove|erase|delete|add|put|wear|turn\s+into|convert\s+to|restyle|retouch|enhance|upscale|blur|crop|background|badlo|badal|hatao|hatado|laga\s*do|lagao|edit\s*karo|kar\s*do|bana\s*do|jaisa\s*banao|color\s*change|style\s*change)\b/i.test(
+      trimmed
+    );
+  const isAnalysisQuestion =
+    /^(what|who|why|how|when|where|explain|solve|answer|read|ocr|transcribe|summarize|describe|tell\s+me)\b/i.test(
+      trimmed
+    ) || /\b(kya\s+hai|kya\s+likha|samjhao|solve\s+karo)\b/i.test(trimmed);
+
+  if (isAnalysisQuestion && !hasExplicitEditVerb) {
+    return false;
+  }
+  return hasExplicitEditVerb;
 }
 
 async function compressImageFile(file: File): Promise<string> {
@@ -617,6 +640,7 @@ function GeneratedImageCard({
   alt,
   index,
   onZoom,
+  onEdit,
   onRegenerate,
   onAnimate,
   disabled,
@@ -625,6 +649,7 @@ function GeneratedImageCard({
   alt: string;
   index: number;
   onZoom: (url: string) => void;
+  onEdit?: () => void;
   onRegenerate?: () => void;
   onAnimate?: () => void;
   disabled?: boolean;
@@ -658,6 +683,16 @@ function GeneratedImageCard({
         >
           ↓ Download Image
         </a>
+        {onEdit && (
+          <button
+            type="button"
+            className="download-image-btn"
+            disabled={disabled}
+            onClick={onEdit}
+          >
+            🪄 Edit
+          </button>
+        )}
         {onAnimate && (
           <button
             type="button"
@@ -1049,8 +1084,9 @@ export default function Home() {
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [attachedDoc, setAttachedDoc] = useState<AttachedDoc | null>(null);
   const [composerMode, setComposerMode] = useState<
-    "auto" | "video" | "image" | "mcqs"
+    "auto" | "video" | "image" | "edit" | "mcqs"
   >("auto");
+  const [editorImageUrl, setEditorImageUrl] = useState<string | null>(null);
   const [videoRatio, setVideoRatio] = useState<"16:9" | "9:16" | "1:1">("9:16");
   const [videoDuration, setVideoDuration] = useState<number>(5);
   const [videoVoice, setVideoVoice] = useState<"auto" | "hindi" | "english" | "mute">("auto");
@@ -1072,7 +1108,7 @@ export default function Home() {
   const [dragging, setDragging] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingKind, setLoadingKind] = useState<
-    "chat" | "mcqs" | "image" | "video"
+    "chat" | "mcqs" | "image" | "edit" | "video"
   >("chat");
   const [streaming, setStreaming] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -1853,6 +1889,72 @@ export default function Home() {
     }
   }
 
+  // Edit an attached or existing image via /api/image (AI edit mode).
+  async function editImage(
+    text?: string,
+    sourceOverride?: string | null,
+    aspectOverride?: "auto" | "1:1" | "16:9" | "9:16" | "4:3" | "3:4",
+    maskImage?: string | null
+  ) {
+    const prompt = (text ?? input).trim();
+    const sourceImg = sourceOverride !== undefined ? sourceOverride : attachedImage;
+    if (!prompt || !sourceImg || loading || !user) return;
+
+    setInput("");
+    if (sourceOverride === undefined) {
+      setAttachedImage(null);
+    }
+    setMessages((previous) => [
+      ...previous,
+      { role: "user", content: `[Edit Image] ${prompt}`, image: sourceImg },
+    ]);
+    setLoadingKind("edit");
+    setLoading(true);
+    setStreaming(false);
+
+    try {
+      const response = await fetchWithFreshAuth("/api/image", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt,
+          sourceImage: sourceImg,
+          maskImage: maskImage || undefined,
+          chatId: currentChat,
+          aspectRatio: aspectOverride || "auto",
+        }),
+      });
+
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || "Image edit failed.");
+      }
+
+      const savedId = result.chatId as string;
+      setCurrentChat(savedId);
+      setMessages((previous) => [
+        ...previous,
+        {
+          role: "assistant",
+          content: result.caption || `Edited image for: ${prompt}`,
+          image: result.image,
+        },
+      ]);
+      updateSidebarOptimistic(savedId, `🪄 ${prompt.slice(0, 65)}`);
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : "Image edit failed.";
+      setMessages((previous) => [
+        ...previous,
+        {
+          role: "assistant",
+          content: "Sorry, could not edit image: " + msg,
+        },
+      ]);
+    } finally {
+      setLoading(false);
+    }
+  }
+
   // Send prompt (and optional uploaded image/doc) to /api/chat and stream response.
   async function sendMessage(
     text?: string,
@@ -2052,6 +2154,11 @@ export default function Home() {
             videoRatio,
             prevDur
           );
+        } else if (/^(?:\[Edit\s*Image\]\s*)+/i.test(prev.content)) {
+          void editImage(
+            prev.content.replace(/^(?:\[Edit\s*Image\]\s*)+/gi, "").trim(),
+            prev.image ?? null
+          );
         } else if (/^(?:\[Image\]\s*)+/i.test(prev.content)) {
           void generateImage(
             prev.content.replace(/^(?:\[Image\]\s*)+/gi, "").trim()
@@ -2062,6 +2169,13 @@ export default function Home() {
         return;
       }
     }
+  }
+
+  function findLatestChatImage(): string | null {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].image) return messages[i].image || null;
+    }
+    return null;
   }
 
   function handleSubmit(overrideText?: string) {
@@ -2080,6 +2194,41 @@ export default function Home() {
       setComposerMode("auto");
       void generateVideo(prompt, attachedImage, videoRatio, videoDuration);
       return;
+    }
+
+    if (composerMode === "edit") {
+      const targetImage = attachedImage || findLatestChatImage();
+      if (!targetImage) {
+        fileInputRef.current?.click();
+        return;
+      }
+      setComposerMode("auto");
+      void editImage(
+        prompt || "Enhance lighting, clarity, and colors naturally",
+        targetImage
+      );
+      if (attachedImage) setAttachedImage(null);
+      return;
+    }
+
+    if (attachedImage && isImageEditIntent(prompt, true)) {
+      void editImage(prompt, attachedImage);
+      return;
+    }
+
+    if (
+      !attachedImage &&
+      !attachedDoc &&
+      /\b(this|that|last|previous|ye|is)\s+(image|photo|pic|picture|tasveer)\b/i.test(
+        prompt
+      ) &&
+      isImageEditIntent(prompt, true)
+    ) {
+      const latestImg = findLatestChatImage();
+      if (latestImg) {
+        void editImage(prompt, latestImg);
+        return;
+      }
     }
 
     if (
@@ -2240,8 +2389,19 @@ export default function Home() {
                   ? "🎬 AI Video"
                   : composerMode === "image"
                     ? "🎨 Create Image"
-                    : "☑ Live MCQs"}
+                    : composerMode === "edit"
+                      ? "🪄 Edit Image"
+                      : "☑ Live MCQs"}
               </span>
+              {composerMode === "edit" && !attachedImage && (
+                <button
+                  type="button"
+                  className="attached-studio-btn"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  📎 Upload photo
+                </button>
+              )}
               {composerMode === "video" && (
                 <div className="mini-ratio-switch">
                   {(["9:16", "16:9", "1:1"] as const).map((r) => (
@@ -2315,6 +2475,14 @@ export default function Home() {
               <span>Image attached</span>
               <button
                 type="button"
+                className="attached-studio-btn"
+                onClick={() => setEditorImageUrl(attachedImage)}
+                title="Open Image Studio (Crop, Filters, Mask, AI Edit)"
+              >
+                🎛 Studio
+              </button>
+              <button
+                type="button"
                 onClick={() => setAttachedImage(null)}
                 aria-label="Remove attached image"
               >
@@ -2357,9 +2525,13 @@ export default function Home() {
             ? "Describe your AI video (e.g. Sheru Bhai on bike, Gojo anime fight)..."
             : composerMode === "image"
               ? "Describe the image you want to create..."
-              : composerMode === "mcqs"
-                ? "Enter topic or attach notes for Live MCQs test..."
-                : "Ask anything"
+              : composerMode === "edit"
+                ? "Describe what to edit (e.g. change background to beach, add sunglasses)..."
+                : composerMode === "mcqs"
+                  ? "Enter topic or attach notes for Live MCQs test..."
+                  : attachedImage
+                    ? "Ask about this image or describe how to edit it..."
+                    : "Ask anything"
         }
         rows={1}
         maxLength={12000}
@@ -2436,6 +2608,23 @@ export default function Home() {
               >
                 <span className="plus-item-icon">🎨</span>
                 <span>Create image</span>
+              </button>
+              <button
+                type="button"
+                className={`plus-popover-item ${composerMode === "edit" ? "active" : ""}`}
+                role="menuitem"
+                onClick={() => {
+                  setComposerMode("edit");
+                  setPlusMenuOpen(false);
+                  if (!attachedImage && !findLatestChatImage()) {
+                    fileInputRef.current?.click();
+                  } else {
+                    textareaRef.current?.focus();
+                  }
+                }}
+              >
+                <span className="plus-item-icon">🪄</span>
+                <span>Edit image</span>
               </button>
               <button
                 type="button"
@@ -2599,6 +2788,18 @@ export default function Home() {
           <div className="lightbox-content" onClick={(e) => e.stopPropagation()}>
             <img src={lightboxUrl} alt="Full preview" />
             <div className="lightbox-actions">
+              <button
+                type="button"
+                className="download-image-btn"
+                disabled={loading}
+                onClick={() => {
+                  const target = lightboxUrl;
+                  setLightboxUrl(null);
+                  setEditorImageUrl(target);
+                }}
+              >
+                🪄 Edit Image
+              </button>
               <a
                 href={lightboxUrl}
                 download="astrion-image.png"
@@ -2618,6 +2819,25 @@ export default function Home() {
             </div>
           </div>
         </div>
+      )}
+
+      {editorImageUrl && (
+        <ImageEditorModal
+          src={editorImageUrl}
+          disabled={loading}
+          onClose={() => setEditorImageUrl(null)}
+          onAiEdit={({ prompt, sourceImage, maskImage, aspectRatio }) => {
+            setEditorImageUrl(null);
+            setComposerMode("auto");
+            void editImage(prompt, sourceImage, aspectRatio, maskImage);
+          }}
+          onUseInChat={(editedDataUrl) => {
+            setEditorImageUrl(null);
+            setAttachedImage(editedDataUrl);
+            setComposerMode("edit");
+            textareaRef.current?.focus();
+          }}
+        />
       )}
 
       <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
@@ -2769,12 +2989,22 @@ export default function Home() {
                   )}
                   <div className="message-body">
                     {message.role === "user" && message.image && (
-                      <img
-                        src={message.image}
-                        alt="Uploaded by user"
-                        className="uploaded-chat-image clickable-image"
-                        onClick={() => setLightboxUrl(message.image || null)}
-                      />
+                      <div className="uploaded-chat-image-wrap">
+                        <img
+                          src={message.image}
+                          alt="Uploaded by user"
+                          className="uploaded-chat-image clickable-image"
+                          onClick={() => setLightboxUrl(message.image || null)}
+                        />
+                        <button
+                          type="button"
+                          className="uploaded-edit-btn"
+                          disabled={loading}
+                          onClick={() => setEditorImageUrl(message.image || null)}
+                        >
+                          🪄 Edit Image
+                        </button>
+                      </div>
                     )}
                     <div className="message-bubble">
                       <FormattedMessage content={message.content} />
@@ -2801,9 +3031,10 @@ export default function Home() {
                         index={index}
                         disabled={loading}
                         onZoom={(url) => setLightboxUrl(url)}
+                        onEdit={() => setEditorImageUrl(message.image || null)}
                         onAnimate={() =>
                           void generateVideo(
-                            `Animate smoothly: ${message.content.replace(/^Generated image for:\s*/i, "")}`,
+                            `Animate smoothly: ${message.content.replace(/^(?:Generated|Edited) image for:\s*/i, "")}`,
                             message.image || null,
                             videoRatio,
                             videoDuration
@@ -2870,9 +3101,11 @@ export default function Home() {
                     ? "Building your live MCQs test..."
                     : loadingKind === "video"
                       ? videoProgressText || "Creating AI video & Google Flow scenes..."
-                      : loadingKind === "image"
-                        ? "Creating image..."
-                        : "Thinking..."}
+                      : loadingKind === "edit"
+                        ? "Editing image..."
+                        : loadingKind === "image"
+                          ? "Creating image..."
+                          : "Thinking..."}
                 </div>
               )}
 
