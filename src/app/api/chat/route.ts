@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { GoogleGenAI } from "@google/genai";
 
+export const maxDuration = 60;
+
 type Message = {
   role: "user" | "assistant";
   content: string;
@@ -36,6 +38,113 @@ function parseDataUrl(dataUrl: string) {
         : match[1].toLowerCase(),
     data: match[2],
   };
+}
+
+async function generateWithPollinationsText(
+  recentHistory: Message[],
+  userMessage: string,
+  imageDataUrl: string,
+  pollinationsKey?: string
+): Promise<string> {
+  const userContent = imageDataUrl
+    ? [
+        { type: "text", text: userMessage },
+        { type: "image_url", image_url: { url: imageDataUrl } },
+      ]
+    : userMessage;
+
+  const messages = [
+    { role: "system", content: SYSTEM_INSTRUCTION },
+    ...recentHistory.map((item) => ({
+      role: item.role,
+      content: item.content,
+    })),
+    { role: "user", content: userContent },
+  ];
+
+  const endpoint = pollinationsKey
+    ? "https://gen.pollinations.ai/v1/chat/completions"
+    : "https://text.pollinations.ai/openai";
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (pollinationsKey) {
+    headers.Authorization = `Bearer ${pollinationsKey}`;
+  }
+
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      model: "openai",
+      messages,
+      temperature: 0.7,
+    }),
+    signal: AbortSignal.timeout(25_000),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(errText || `Pollinations text HTTP ${res.status}`);
+  }
+
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const reply = data.choices?.[0]?.message?.content?.trim();
+  if (!reply) {
+    throw new Error("Fallback AI returned an empty response.");
+  }
+  return reply;
+}
+
+async function openGeminiStreamWithFirstChunk(
+  ai: GoogleGenAI,
+  modelsToTry: string[],
+  contents: Array<{
+    role: string;
+    parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>;
+  }>
+): Promise<{
+  firstDelta: string;
+  iterator: AsyncIterator<{ text?: string }>;
+} | null> {
+  const startedAt = Date.now();
+  for (const candidateModel of modelsToTry) {
+    if (Date.now() - startedAt > 18_000) break;
+    try {
+      const stream = await Promise.race([
+        ai.models.generateContentStream({
+          model: candidateModel,
+          contents,
+          config: {
+            systemInstruction: SYSTEM_INSTRUCTION,
+            temperature: 0.7,
+            maxOutputTokens: 4096,
+          },
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`${candidateModel} open timeout`)), 5500)
+        ),
+      ]);
+
+      const iterator = stream[Symbol.asyncIterator]();
+      const firstResult = await Promise.race([
+        iterator.next(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`${candidateModel} first-chunk timeout`)), 5500)
+        ),
+      ]);
+
+      if (!firstResult.done) {
+        const firstDelta = firstResult.value?.text || "";
+        return { firstDelta, iterator };
+      }
+    } catch (err) {
+      console.warn(`Model ${candidateModel} failed, trying fallback:`, err);
+    }
+  }
+  return null;
 }
 
 export async function POST(request: NextRequest) {
@@ -182,34 +291,38 @@ export async function POST(request: NextRequest) {
     ];
 
     const ai = getAiClient(apiKey);
-    const modelsToTry =
-      primaryModel === "gemini-3.5-flash-lite"
-        ? [primaryModel, "gemini-3.1-flash-lite"]
-        : [primaryModel, "gemini-3.5-flash-lite"];
+    const modelsToTry = Array.from(
+      new Set([
+        primaryModel,
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-3.6-flash",
+        "gemini-3.7-flash",
+        "gemma-4-26b-a4b-it",
+      ])
+    );
 
-    let stream: AsyncGenerator<{ text?: string }> | null = null;
-    let lastError: unknown = null;
+    const geminiStream = await openGeminiStreamWithFirstChunk(
+      ai,
+      modelsToTry,
+      contents
+    );
 
-    for (const candidateModel of modelsToTry) {
+    let fallbackReply = "";
+    if (!geminiStream) {
+      const pollinationsKey = process.env.POLLINATIONS_API_KEY || "";
       try {
-        stream = await ai.models.generateContentStream({
-          model: candidateModel,
-          contents,
-          config: {
-            systemInstruction: SYSTEM_INSTRUCTION,
-            temperature: 0.7,
-            maxOutputTokens: 4096,
-          },
-        });
-        break;
-      } catch (err) {
-        lastError = err;
-        console.warn(`Model ${candidateModel} failed, trying fallback:`, err);
+        fallbackReply = await generateWithPollinationsText(
+          recentHistory,
+          message,
+          imageData,
+          pollinationsKey
+        );
+      } catch (fallbackErr) {
+        console.warn("Pollinations text fallback failed:", fallbackErr);
+        throw new Error("All AI chat providers are temporarily busy.");
       }
-    }
-
-    if (!stream) {
-      throw lastError ?? new Error("All AI models failed.");
     }
 
     const encoder = new TextEncoder();
@@ -219,14 +332,31 @@ export async function POST(request: NextRequest) {
       async start(controller) {
         let answer = "";
         try {
-          for await (const chunk of stream) {
-            const delta = chunk.text || "";
-            if (delta) {
-              answer += delta;
+          if (geminiStream) {
+            if (geminiStream.firstDelta) {
+              answer += geminiStream.firstDelta;
               controller.enqueue(
-                encoder.encode(JSON.stringify({ delta }) + "\n")
+                encoder.encode(
+                  JSON.stringify({ delta: geminiStream.firstDelta }) + "\n"
+                )
               );
             }
+            while (true) {
+              const step = await geminiStream.iterator.next();
+              if (step.done) break;
+              const delta = step.value?.text || "";
+              if (delta) {
+                answer += delta;
+                controller.enqueue(
+                  encoder.encode(JSON.stringify({ delta }) + "\n")
+                );
+              }
+            }
+          } else {
+            answer = fallbackReply;
+            controller.enqueue(
+              encoder.encode(JSON.stringify({ delta: fallbackReply }) + "\n")
+            );
           }
 
           const finalAnswer = answer.trim();

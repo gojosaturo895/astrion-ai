@@ -199,60 +199,105 @@ export async function POST(request: NextRequest) {
     ];
 
     const ai = getAiClient(apiKey);
-    const modelsToTry =
-      primaryModel === "gemini-3.5-flash-lite"
-        ? [primaryModel, "gemini-3.1-flash-lite"]
-        : [primaryModel, "gemini-3.5-flash-lite"];
+    const modelsToTry = Array.from(
+      new Set([
+        primaryModel,
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-3.6-flash",
+        "gemini-3.7-flash",
+      ])
+    );
 
     let resultText = "";
     let lastError: unknown = null;
+    const mcqStart = Date.now();
 
     for (const candidateModel of modelsToTry) {
+      if (Date.now() - mcqStart > 18_000) break;
       try {
-        const result = await ai.models.generateContent({
-          model: candidateModel,
-          contents,
-          config: {
-            systemInstruction:
-              "You are ASTRION AI Quiz Master. Generate accurate, clear multiple choice questions with exactly 4 distinct options per question, one unambiguously correct answer index (0-3), and a concise helpful explanation.",
-            temperature: 0.5,
-            maxOutputTokens: 4096,
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                title: { type: Type.STRING },
-                questions: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      question: { type: Type.STRING },
-                      options: {
-                        type: Type.ARRAY,
-                        items: { type: Type.STRING },
+        const result = await Promise.race([
+          ai.models.generateContent({
+            model: candidateModel,
+            contents,
+            config: {
+              systemInstruction:
+                "You are ASTRION AI Quiz Master. Generate accurate, clear multiple choice questions with exactly 4 distinct options per question, one unambiguously correct answer index (0-3), and a concise helpful explanation.",
+              temperature: 0.5,
+              maxOutputTokens: 4096,
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  questions: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        question: { type: Type.STRING },
+                        options: {
+                          type: Type.ARRAY,
+                          items: { type: Type.STRING },
+                        },
+                        correctIndex: { type: Type.INTEGER },
+                        explanation: { type: Type.STRING },
                       },
-                      correctIndex: { type: Type.INTEGER },
-                      explanation: { type: Type.STRING },
+                      required: [
+                        "question",
+                        "options",
+                        "correctIndex",
+                        "explanation",
+                      ],
                     },
-                    required: [
-                      "question",
-                      "options",
-                      "correctIndex",
-                      "explanation",
-                    ],
                   },
                 },
+                required: ["title", "questions"],
               },
-              required: ["title", "questions"],
             },
-          },
-        });
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error(`${candidateModel} MCQ timeout`)), 7000)
+          ),
+        ]);
         resultText = result.text?.trim() || "";
         if (resultText) break;
       } catch (err) {
         lastError = err;
         console.warn(`MCQs model ${candidateModel} failed, trying fallback:`, err);
+      }
+    }
+
+    if (!resultText) {
+      try {
+        const polRes = await fetch("https://text.pollinations.ai/openai", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: "openai",
+            response_format: { type: "json_object" },
+            messages: [
+              {
+                role: "system",
+                content:
+                  'Return ONLY valid JSON with shape {"title": string, "questions": [{"question": string, "options": [string,string,string,string], "correctIndex": number, "explanation": string}]}.',
+              },
+              { role: "user", content: promptText },
+            ],
+          }),
+          signal: AbortSignal.timeout(22_000),
+        });
+        if (polRes.ok) {
+          const polData = (await polRes.json()) as {
+            choices?: Array<{ message?: { content?: string } }>;
+          };
+          const raw = polData.choices?.[0]?.message?.content?.trim() || "";
+          const jsonMatch = raw.match(/\{[\s\S]*\}/);
+          if (jsonMatch) resultText = jsonMatch[0];
+        }
+      } catch (polErr) {
+        console.warn("Pollinations MCQ fallback failed:", polErr);
       }
     }
 
