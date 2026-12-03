@@ -13,7 +13,10 @@ import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 import ImageEditorModal from "@/components/ImageEditorModal";
 import ComplaintBox from "@/components/ComplaintBox";
-import { renderMotionVideoFromKeyframe } from "@/lib/motion-video";
+import {
+  mergeVideoClipsWithAudio,
+  renderMotionVideoFromKeyframes,
+} from "@/lib/motion-video";
 
 type McqQuestion = {
   question: string;
@@ -38,6 +41,7 @@ type VideoClip = {
   url: string;
   duration: number;
   label: string;
+  hasEmbeddedAudio?: boolean;
 };
 
 type VideoDirectorPack = {
@@ -61,6 +65,7 @@ type Message = {
   video?: string;
   audio?: string;
   keyframe?: string;
+  keyframes?: string[];
   clips?: VideoClip[];
   videoPack?: VideoDirectorPack;
 };
@@ -724,6 +729,7 @@ function GeneratedVideoCard({
   video,
   audio,
   keyframe,
+  keyframes,
   clips,
   pack,
   index,
@@ -733,6 +739,7 @@ function GeneratedVideoCard({
   video?: string;
   audio?: string;
   keyframe?: string;
+  keyframes?: string[];
   clips?: VideoClip[];
   pack?: VideoDirectorPack;
   index: number;
@@ -753,9 +760,15 @@ function GeneratedVideoCard({
     return [];
   }, [clips, video, pack?.totalDuration]);
 
+  const allKeyframes = useMemo(() => {
+    if (Array.isArray(keyframes) && keyframes.length > 0) return keyframes;
+    return keyframe ? [keyframe] : [];
+  }, [keyframes, keyframe]);
+
   const [activeClipIndex, setActiveClipIndex] = useState(0);
   const [localMotionClip, setLocalMotionClip] = useState<VideoClip | null>(null);
   const [renderingMotion, setRenderingMotion] = useState(false);
+  const [mergingFull, setMergingFull] = useState(false);
   const [showPack, setShowPack] = useState(false);
   const [copiedScene, setCopiedScene] = useState<string | null>(null);
   const [voiceMuted, setVoiceMuted] = useState(true);
@@ -763,8 +776,9 @@ function GeneratedVideoCard({
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const mergedClips = useMemo(() => {
+    if (localMotionClip) return [localMotionClip];
     if (effectiveClips.length > 0) return effectiveClips;
-    return localMotionClip ? [localMotionClip] : [];
+    return [];
   }, [effectiveClips, localMotionClip]);
 
   const safeIdx =
@@ -773,6 +787,7 @@ function GeneratedVideoCard({
       : 0;
   const activeClip = mergedClips[safeIdx];
   const totalSec = mergedClips.reduce((acc, c) => acc + c.duration, 0);
+  const usesEmbeddedAudio = Boolean(activeClip?.hasEmbeddedAudio);
   const spokenFallbackText = useMemo(() => {
     const raw = pack?.spokenDialogue || pack?.voiceover || "";
     return raw
@@ -785,7 +800,7 @@ function GeneratedVideoCard({
 
   useEffect(() => {
     const el = audioRef.current;
-    if (!audio || !activeClip || !el) return;
+    if (!audio || !activeClip || !el || usesEmbeddedAudio) return;
     el.currentTime = 0;
     el.play()
       .then(() => {
@@ -794,16 +809,18 @@ function GeneratedVideoCard({
       .catch(() => {
         setVoiceMuted(true);
       });
-  }, [audio, activeClip]);
+  }, [audio, activeClip, usesEmbeddedAudio]);
 
   function toggleVoiceover() {
     const el = audioRef.current;
     const vid = videoRef.current;
     if (voiceMuted) {
       setVoiceMuted(false);
-      if (vid && vid.paused) {
-        void vid.play().catch(() => null);
+      if (vid) {
+        if (usesEmbeddedAudio) vid.muted = false;
+        if (vid.paused) void vid.play().catch(() => null);
       }
+      if (usesEmbeddedAudio) return;
       if (el && audio) {
         el.currentTime = 0;
         void el.play().catch(() => null);
@@ -823,6 +840,7 @@ function GeneratedVideoCard({
       }
     } else {
       setVoiceMuted(true);
+      if (vid && usesEmbeddedAudio) vid.muted = true;
       if (el) el.pause();
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.cancel();
@@ -842,15 +860,15 @@ function GeneratedVideoCard({
               controls
               autoPlay
               loop={mergedClips.length === 1}
-              muted
+              muted={!usesEmbeddedAudio || voiceMuted}
               playsInline
               onPlay={() => {
-                if (!voiceMuted && audioRef.current) {
+                if (!usesEmbeddedAudio && !voiceMuted && audioRef.current) {
                   void audioRef.current.play().catch(() => null);
                 }
               }}
               onPause={() => {
-                if (audioRef.current) {
+                if (!usesEmbeddedAudio && audioRef.current) {
                   audioRef.current.pause();
                 }
               }}
@@ -894,18 +912,18 @@ function GeneratedVideoCard({
             </div>
           )}
         </div>
-      ) : keyframe && disabled ? (
+      ) : allKeyframes.length > 0 && disabled ? (
         <div className="video-keyframe-preview">
-          <img src={keyframe} alt={pack?.title || "Video keyframe"} className="generated-video" />
-          <span className="video-rendering-badge">🎬 Animating Scene 1...</span>
+          <img src={allKeyframes[0]} alt={pack?.title || "Video keyframe"} className="generated-video" />
+          <span className="video-rendering-badge">🎬 Animating {pack?.totalDuration || 5}s AI Video...</span>
         </div>
-      ) : keyframe ? (
+      ) : allKeyframes.length > 0 ? (
         <div className="video-keyframe-preview">
-          <img src={keyframe} alt={pack?.title || "Video keyframe"} className="generated-video" />
+          <img src={allKeyframes[0]} alt={pack?.title || "Video keyframe"} className="generated-video" />
           <span className="video-rendering-badge">
             {renderingMotion
-              ? "🎬 Rendering Motion Video..."
-              : "Cloud GPU busy — Tap Play Motion Video"}
+              ? `🎬 Rendering ${pack?.totalDuration || 5}s Multi-Scene Video...`
+              : `Tap ▶ Play ${pack?.totalDuration || 5}s Video`}
           </span>
         </div>
       ) : (
@@ -915,7 +933,7 @@ function GeneratedVideoCard({
       )}
 
       <div className="image-card-actions">
-        {!activeClip && keyframe && !disabled && (
+        {!activeClip && allKeyframes.length > 0 && !disabled && (
           <button
             type="button"
             className="download-image-btn"
@@ -923,16 +941,19 @@ function GeneratedVideoCard({
             onClick={async () => {
               setRenderingMotion(true);
               try {
-                const res = await renderMotionVideoFromKeyframe(
-                  keyframe,
-                  pack?.aspectRatio || "9:16",
-                  pack?.totalDuration || 5
-                );
+                const res = await renderMotionVideoFromKeyframes({
+                  keyframes: allKeyframes,
+                  aspectRatio: pack?.aspectRatio || "9:16",
+                  durationSec: pack?.totalDuration || 5,
+                  audioUrl: audio,
+                  subtitleText: pack?.spokenDialogue || "",
+                });
                 if (res) {
                   setLocalMotionClip({
                     url: res.url,
                     duration: res.duration,
-                    label: `Motion Render (${res.duration}s)`,
+                    label: `${res.duration}s Full Video`,
+                    hasEmbeddedAudio: res.hasAudio,
                   });
                 }
               } finally {
@@ -940,7 +961,38 @@ function GeneratedVideoCard({
               }
             }}
           >
-            {renderingMotion ? "⏳ Rendering..." : "▶ Play Motion Video"}
+            {renderingMotion
+              ? "⏳ Rendering..."
+              : `▶ Play ${pack?.totalDuration || 5}s Video`}
+          </button>
+        )}
+        {mergedClips.length > 1 && !disabled && (
+          <button
+            type="button"
+            className="download-image-btn"
+            disabled={mergingFull}
+            onClick={async () => {
+              setMergingFull(true);
+              try {
+                const res = await mergeVideoClipsWithAudio({
+                  clipUrls: mergedClips.map((c) => c.url),
+                  aspectRatio: pack?.aspectRatio || "9:16",
+                  audioUrl: audio,
+                });
+                if (res) {
+                  setLocalMotionClip({
+                    url: res.url,
+                    duration: res.duration,
+                    label: `${res.duration}s Full Video`,
+                    hasEmbeddedAudio: res.hasAudio,
+                  });
+                }
+              } finally {
+                setMergingFull(false);
+              }
+            }}
+          >
+            {mergingFull ? "⏳ Merging..." : `🎬 Combine Full ${totalSec}s Video`}
           </button>
         )}
         {activeClip && (
@@ -1681,7 +1733,17 @@ export default function Home() {
     const prompt = (text ?? input).trim();
     const imgToSend = imageOverride !== undefined ? imageOverride : attachedImage;
     const ratio = ratioOverride ?? videoRatio;
-    const chosenDur = Math.min(20, Math.max(1, durationOverride ?? videoDuration));
+    const promptDurMatch = prompt.match(
+      /\b(\d{1,2})[\s-]*(?:s|sec|secs|second|seconds)\b/i
+    );
+    const chosenDur = Math.min(
+      20,
+      Math.max(
+        1,
+        durationOverride ??
+          (promptDurMatch ? Number(promptDurMatch[1]) : videoDuration)
+      )
+    );
     if ((!prompt && !imgToSend) || loading || !user) return;
 
     if (!effectiveVideoPro) {
@@ -1747,6 +1809,15 @@ export default function Home() {
       const sceneCount = Number(prepData.sceneCount) || 1;
       const pack = prepData.videoPack as VideoDirectorPack | undefined;
       const keyframeUrl = (prepData.keyframeUrl as string | null) || "";
+      const prepKeyframes = Array.isArray(prepData.keyframes)
+        ? (prepData.keyframes as string[])
+        : [];
+      const allKeyframes =
+        prepKeyframes.length > 0
+          ? prepKeyframes
+          : imgToSend || keyframeUrl
+            ? [imgToSend || keyframeUrl]
+            : [];
       const audioUrl = (prepData.audioUrl as string | null) || undefined;
 
       setCurrentChat(savedId);
@@ -1756,6 +1827,7 @@ export default function Home() {
           role: "assistant",
           content: `Creating ${totalDur}s AI Video (${ratio}): ${pack?.title || prompt}...`,
           keyframe: imgToSend || keyframeUrl || undefined,
+          keyframes: allKeyframes,
           audio: audioUrl,
           clips: [],
           videoPack: pack,
@@ -1766,8 +1838,11 @@ export default function Home() {
         `🎬 ${(pack?.title || prompt || "AI Video").slice(0, 65)}`
       );
 
-      // Stage 2: Animate each scene (Scene 1..N) cleanly via Wan 2.2 Image-to-Video.
+      // Stage 2: Animate each scene (Scene 1..N) cleanly via Cloud AI Video -> Full 1-20s Multi-Scene Motion fallback.
       let renderedSec = 0;
+      let cloudClips: VideoClip[] = [];
+      let lastRenderErr = "";
+
       for (let sIdx = 0; sIdx < sceneCount; sIdx++) {
         if (controller.signal.aborted) break;
         const remaining = Math.max(1, totalDur - renderedSec);
@@ -1779,6 +1854,7 @@ export default function Home() {
         );
 
         const sceneDef = pack?.scenes?.[sIdx];
+        const sceneKfUrl = allKeyframes[sIdx] || allKeyframes[0] || "";
         let renderRes: Response | null = null;
         let renderData: {
           video?: string;
@@ -1811,7 +1887,7 @@ export default function Home() {
               keyframePrompt:
                 sceneDef?.keyframePrompt || pack?.keyframePrompt || prompt,
               sceneLabel: sceneDef?.label || `Scene ${sIdx + 1}`,
-              keyframeUrl: sIdx === 0 ? keyframeUrl : "",
+              keyframeUrl: sceneKfUrl.startsWith("https://") ? sceneKfUrl : "",
               imageData: sIdx === 0 ? compactImgToSend : "",
             }),
           }).catch(() => null);
@@ -1831,66 +1907,153 @@ export default function Home() {
         }
 
         if (!renderRes || !renderRes.ok) {
-          if (sIdx === 0) {
-            const fallbackImg = compactImgToSend || imgToSend || keyframeUrl;
-            let motionFallback: { url: string; duration: number } | null = null;
-            if (fallbackImg && !controller.signal.aborted) {
-              setVideoProgressText(
-                "Cloud GPU busy — rendering smooth cinematic motion video..."
-              );
-              motionFallback = await renderMotionVideoFromKeyframe(
-                fallbackImg,
-                ratio,
-                totalDur
-              );
-            }
-
-            setMessages((previous) => {
-              const updated = [...previous];
-              const last = updated[updated.length - 1];
-              if (last && last.role === "assistant") {
-                updated[updated.length - 1] = motionFallback
-                  ? {
-                      ...last,
-                      content: `AI Motion Video (${motionFallback.duration}s · ${ratio}) ready: ${pack?.title || prompt} (Cloud GPU busy — tap ↻ Regenerate Video later for Wan 2.2 AI render)`,
-                      video: motionFallback.url,
-                      clips: [
-                        {
-                          url: motionFallback.url,
-                          duration: motionFallback.duration,
-                          label: `Motion Render (${motionFallback.duration}s)`,
-                        },
-                      ],
-                    }
-                  : {
-                      ...last,
-                      content:
-                        renderData.error ||
-                        "Video GPU is busy right now. Tap Regenerate Video to retry.",
-                    };
-              }
-              return updated;
-            });
-          }
+          lastRenderErr =
+            renderData.error ||
+            "Video GPU is busy right now. Tap Regenerate Video to retry.";
           break;
         }
 
         if (Array.isArray(renderData.clips) && renderData.clips.length > 0) {
-          const updatedClips = renderData.clips;
-          renderedSec = updatedClips.reduce((acc, c) => acc + c.duration, 0);
+          const nextClips = renderData.clips;
+          const nextRenderedSec = nextClips.reduce((acc, c) => acc + c.duration, 0);
+          cloudClips = nextClips;
+          renderedSec = nextRenderedSec;
           setMessages((previous) => {
             const updated = [...previous];
             const last = updated[updated.length - 1];
             if (last && last.role === "assistant") {
               updated[updated.length - 1] = {
                 ...last,
-                content: `AI Video (${totalDur}s · ${ratio}) ready: ${pack?.title || prompt}`,
-                video: renderData.video || updatedClips[0]?.url,
-                clips: updatedClips,
+                content:
+                  nextRenderedSec >= totalDur
+                    ? `AI Video (${totalDur}s · ${ratio}) ready: ${pack?.title || prompt}`
+                    : `Rendered ${nextRenderedSec}s / ${totalDur}s: ${pack?.title || prompt}...`,
+                video: renderData.video || nextClips[0]?.url,
+                clips: nextClips,
               };
             }
             return updated;
           });
+        }
+      }
+
+      if (!controller.signal.aborted) {
+        if (cloudClips.length === 0 && allKeyframes.length > 0) {
+          // Render the FULL requested duration (5s, 10s, 15s, or 20s) across all multi-scene AI keyframes + audio.
+          const motionFull = await renderMotionVideoFromKeyframes({
+            keyframes: allKeyframes,
+            aspectRatio: ratio,
+            durationSec: totalDur,
+            audioUrl,
+            subtitleText: pack?.spokenDialogue || "",
+            onProgress: (pct, sNum, sTot) =>
+              setVideoProgressText(
+                `Rendering ${totalDur}s AI multi-scene video · ${pct}% (Scene ${sNum}/${sTot})...`
+              ),
+          });
+
+          setMessages((previous) => {
+            const updated = [...previous];
+            const last = updated[updated.length - 1];
+            if (last && last.role === "assistant") {
+              updated[updated.length - 1] = motionFull
+                ? {
+                    ...last,
+                    content: `AI Video (${motionFull.duration}s · ${ratio}) ready: ${pack?.title || prompt}`,
+                    video: motionFull.url,
+                    clips: [
+                      {
+                        url: motionFull.url,
+                        duration: motionFull.duration,
+                        label: `${motionFull.duration}s Full Video`,
+                        hasEmbeddedAudio: motionFull.hasAudio,
+                      },
+                    ],
+                  }
+                : {
+                    ...last,
+                    content: lastRenderErr || "Video GPU is busy right now. Tap Regenerate Video to retry.",
+                  };
+            }
+            return updated;
+          });
+        } else if (cloudClips.length > 0 && renderedSec < totalDur && allKeyframes.length > 0) {
+          // Cloud GPU completed partial scenes — fill remaining seconds and stitch into ONE full 10-20s video!
+          const remainingDur = Math.max(1, totalDur - renderedSec);
+          const remainingKfs = allKeyframes.slice(cloudClips.length);
+          const extraMotion = await renderMotionVideoFromKeyframes({
+            keyframes: remainingKfs.length > 0 ? remainingKfs : allKeyframes,
+            aspectRatio: ratio,
+            durationSec: remainingDur,
+            subtitleText: pack?.spokenDialogue || "",
+            onProgress: (pct) =>
+              setVideoProgressText(
+                `Completing full ${totalDur}s video · ${pct}%...`
+              ),
+          });
+          const allUrls = extraMotion
+            ? [...cloudClips.map((c) => c.url), extraMotion.url]
+            : cloudClips.map((c) => c.url);
+          setVideoProgressText(`Combining full ${totalDur}s video with AI voiceover...`);
+          const stitched = await mergeVideoClipsWithAudio({
+            clipUrls: allUrls,
+            aspectRatio: ratio,
+            audioUrl,
+          });
+          if (stitched) {
+            setMessages((previous) => {
+              const updated = [...previous];
+              const last = updated[updated.length - 1];
+              if (last && last.role === "assistant") {
+                updated[updated.length - 1] = {
+                  ...last,
+                  content: `AI Video (${totalDur}s · ${ratio}) ready: ${pack?.title || prompt}`,
+                  video: stitched.url,
+                  clips: [
+                    {
+                      url: stitched.url,
+                      duration: totalDur,
+                      label: `${totalDur}s Full Video`,
+                      hasEmbeddedAudio: stitched.hasAudio,
+                    },
+                  ],
+                };
+              }
+              return updated;
+            });
+          }
+        } else if (cloudClips.length > 1) {
+          // Stitch all cloud-rendered 5s clips + audio into one continuous 10-20s video.
+          setVideoProgressText(`Stitching ${totalDur}s full video with AI voiceover...`);
+          const stitched = await mergeVideoClipsWithAudio({
+            clipUrls: cloudClips.map((c) => c.url),
+            aspectRatio: ratio,
+            audioUrl,
+            onProgress: (cNum, cTot) =>
+              setVideoProgressText(`Stitching ${totalDur}s video (Part ${cNum}/${cTot})...`),
+          });
+          if (stitched) {
+            setMessages((previous) => {
+              const updated = [...previous];
+              const last = updated[updated.length - 1];
+              if (last && last.role === "assistant") {
+                updated[updated.length - 1] = {
+                  ...last,
+                  content: `AI Video (${totalDur}s · ${ratio}) ready: ${pack?.title || prompt}`,
+                  video: stitched.url,
+                  clips: [
+                    {
+                      url: stitched.url,
+                      duration: stitched.duration,
+                      label: `${stitched.duration}s Full Video`,
+                      hasEmbeddedAudio: stitched.hasAudio,
+                    },
+                  ],
+                };
+              }
+              return updated;
+            });
+          }
         }
       }
     } catch (error: unknown) {
@@ -3137,6 +3300,7 @@ export default function Home() {
                           video={message.video}
                           audio={message.audio}
                           keyframe={message.keyframe}
+                          keyframes={message.keyframes}
                           clips={message.clips}
                           pack={message.videoPack}
                           index={index}

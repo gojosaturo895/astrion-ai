@@ -41,6 +41,7 @@ type Message = {
   video?: string;
   audio?: string;
   keyframe?: string;
+  keyframes?: string[];
   clips?: VideoClip[];
   videoPack?: VideoDirectorPack;
 };
@@ -84,7 +85,7 @@ function detectVideoRatio(prompt: string, fallback: VideoRatio): VideoRatio {
 }
 
 function detectDurationSeconds(prompt: string, fallback: number): number {
-  const m = prompt.match(/\b(\d{1,2})\s*(?:s|sec|secs|second|seconds)\b/i);
+  const m = prompt.match(/\b(\d{1,2})[\s-]*(?:s|sec|secs|second|seconds)\b/i);
   const raw = m ? Number(m[1]) : fallback;
   if (!Number.isFinite(raw)) return Math.min(20, Math.max(1, fallback));
   return Math.min(20, Math.max(1, Math.round(raw)));
@@ -857,6 +858,27 @@ async function generateWithWan22(
   );
 }
 
+async function generateAndPersistKeyframe(
+  kfPrompt: string,
+  aspectRatio: VideoRatio,
+  userId: string,
+  hfToken?: string
+): Promise<string | null> {
+  const rawUrl = await generateKeyframeUrl(kfPrompt, aspectRatio, hfToken);
+  if (!rawUrl) return null;
+  if (!rawUrl.includes(".hf.space")) return rawUrl;
+  try {
+    const kfImg = await resolveImageBytes(rawUrl, "", hfToken);
+    if (kfImg && kfImg.buffer.length > 0) {
+      const kfDataUrl = `data:${kfImg.mimeType};base64,${kfImg.buffer.toString("base64")}`;
+      return await persistDataUrlToStorage(kfDataUrl, userId, "images");
+    }
+  } catch (err) {
+    console.warn("Keyframe storage persist skipped:", err);
+  }
+  return rawUrl;
+}
+
 async function generateWithLtxSpace(
   prompt: string,
   aspectRatio: VideoRatio,
@@ -1218,7 +1240,7 @@ export async function POST(request: NextRequest) {
       process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY || "";
     const pollinationsKey = process.env.POLLINATIONS_API_KEY || "";
 
-    // STAGE 1: PREPARE (Google Flow Director Pack + Crisp Keyframe + Gemini TTS Voiceover).
+    // STAGE 1: PREPARE (Google Flow Director Pack + Multi-Scene Keyframes + Gemini TTS Voiceover).
     if (stage === "prepare") {
       const directorPack = await buildDirectorPack(
         prompt,
@@ -1230,23 +1252,35 @@ export async function POST(request: NextRequest) {
         parsedImage
       );
 
-      const firstKeyframePrompt =
-        directorPack.scenes[0]?.keyframePrompt ||
-        directorPack.keyframePrompt ||
-        prompt;
+      const sceneKeyframePrompts = Array.from(
+        { length: sceneCount },
+        (_, idx) =>
+          directorPack.scenes[idx]?.keyframePrompt ||
+          directorPack.keyframePrompt ||
+          prompt
+      );
 
-      const boundedKeyframePromise =
+      const boundedKeyframesPromise =
         parsedImage || remoteImageUrl
-          ? Promise.resolve(remoteImageUrl || null)
+          ? Promise.resolve(remoteImageUrl ? [remoteImageUrl] : [])
           : Promise.race([
-              generateKeyframeUrl(firstKeyframePrompt, aspectRatio, hfToken),
-              new Promise<null>((resolve) =>
-                setTimeout(() => resolve(null), 24_000)
+              Promise.all(
+                sceneKeyframePrompts.map((kfPrompt) =>
+                  generateAndPersistKeyframe(
+                    kfPrompt,
+                    aspectRatio,
+                    authData.user.id,
+                    hfToken
+                  ).catch(() => null)
+                )
+              ).then((urls) => urls.filter((u): u is string => Boolean(u))),
+              new Promise<string[]>((resolve) =>
+                setTimeout(() => resolve([]), 25_000)
               ),
             ]);
 
-      const [rawKeyframeUrl, rawAudioUrl, storedUserImage] = await Promise.all([
-        boundedKeyframePromise,
+      const [generatedKeyframes, rawAudioUrl, storedUserImage] = await Promise.all([
+        boundedKeyframesPromise,
         generateGeminiTtsAudio(
           directorPack.spokenDialogue || directorPack.voiceover || prompt,
           voiceLang,
@@ -1257,28 +1291,17 @@ export async function POST(request: NextRequest) {
           : Promise.resolve(remoteImageUrl),
       ]);
 
-      let keyframeUrl = rawKeyframeUrl;
-      if (rawKeyframeUrl && rawKeyframeUrl.includes(".hf.space")) {
-        try {
-          const kfImg = await resolveImageBytes(rawKeyframeUrl, "", hfToken);
-          if (kfImg && kfImg.buffer.length > 0) {
-            const kfDataUrl = `data:${kfImg.mimeType};base64,${kfImg.buffer.toString("base64")}`;
-            keyframeUrl = await persistDataUrlToStorage(
-              kfDataUrl,
-              authData.user.id,
-              "images"
-            );
-          }
-        } catch (kfPersistErr) {
-          console.warn("Keyframe storage persist skipped:", kfPersistErr);
-        }
-      }
+      const keyframes =
+        generatedKeyframes.length > 0
+          ? generatedKeyframes
+          : storedUserImage
+            ? [storedUserImage]
+            : [];
+      const persistedKeyframe = keyframes[0] || null;
 
       const audioUrl = rawAudioUrl
         ? await persistDataUrlToStorage(rawAudioUrl, authData.user.id, "audio")
         : null;
-
-      const persistedKeyframe = keyframeUrl || storedUserImage || null;
 
       const newHistory: Message[] = [
         ...history,
@@ -1291,6 +1314,7 @@ export async function POST(request: NextRequest) {
           role: "assistant",
           content: `Creating ${totalDuration}s AI Video (${aspectRatio}): ${directorPack.title}...`,
           ...(persistedKeyframe ? { keyframe: persistedKeyframe } : {}),
+          ...(keyframes.length > 0 ? { keyframes } : {}),
           ...(audioUrl ? { audio: audioUrl } : {}),
           clips: [],
           videoPack: directorPack,
@@ -1333,6 +1357,7 @@ export async function POST(request: NextRequest) {
         chatId: savedChatId,
         videoPack: directorPack,
         keyframeUrl: persistedKeyframe,
+        keyframes,
         audioUrl,
         totalDuration,
         sceneCount,
