@@ -15,6 +15,7 @@ function getAdminClient() {
 
 function extForMime(mimeType: string, fallback: string) {
   const lower = mimeType.toLowerCase();
+  if (lower.includes("svg")) return "svg";
   if (lower.includes("png")) return "png";
   if (lower.includes("webp")) return "webp";
   if (lower.includes("jpeg") || lower.includes("jpg")) return "jpg";

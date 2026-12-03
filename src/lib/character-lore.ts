@@ -268,10 +268,22 @@ export function buildCharacterContextBlock(prompt: string): {
   const wantsPhotoExplicit = /\b(photo|photoreal|realistic|real\s+life|live\s+action|dslr|3d)\b/i.test(
     prompt
   );
+  const wantsDiagram = /\b(flow\s*chart|flowchart|diagram|mind\s*map|mindmap|infographic|chart|schematic|anatomy|cycle|hierarchy|blueprint|architecture)\b/i.test(
+    prompt
+  );
+  const wantsLogoOrGraphic = /\b(logo|icon|badge|emblem|sticker|vector|poster|banner|typography)\b/i.test(
+    prompt
+  );
 
   let styleHint =
     "High-detail photorealistic 8K DSLR cinematic illustration with crisp subject clarity and dramatic studio lighting";
-  if (hasDeity && !wantsAnimeExplicit) {
+  if (wantsDiagram) {
+    styleHint =
+      "Clean flat 2D educational infographic diagram on a crisp white background, clear labeled sections, directional arrows, modern textbook chart illustration, zero people";
+  } else if (wantsLogoOrGraphic && !wantsPhotoExplicit) {
+    styleHint =
+      "Clean modern flat vector graphic design, sharp geometric shapes, balanced negative space, crisp studio presentation";
+  } else if (hasDeity && !wantsAnimeExplicit) {
     styleHint =
       "Sacred authentic Indian Hindu devotional painting and divine epic fine art, luminous golden temple/celestial aura, traditional ornaments and iconography, respectful serene majesty (STRICTLY NO anime features or western sci-fi armor)";
   } else if ((hasAnime || wantsAnimeExplicit) && !wantsPhotoExplicit) {

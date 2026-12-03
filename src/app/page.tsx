@@ -683,7 +683,7 @@ function GeneratedImageCard({
       <div className="image-card-actions">
         <a
           href={src}
-          download={`astrion-image-${index + 1}.png`}
+          download={`astrion-image-${index + 1}.${src.includes(".svg") || src.startsWith("data:image/svg+xml") ? "svg" : "png"}`}
           target="_blank"
           rel="noopener noreferrer"
           className="download-image-btn"

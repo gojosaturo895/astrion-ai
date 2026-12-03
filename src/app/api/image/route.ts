@@ -3,6 +3,10 @@ import { createClient } from "@supabase/supabase-js";
 import { GoogleGenAI } from "@google/genai";
 import { buildCharacterContextBlock } from "@/lib/character-lore";
 import { persistDataUrlToStorage } from "@/lib/media-storage";
+import {
+  generateFlowchartImageDataUrl,
+  isFlowchartOrMindmapPrompt,
+} from "@/lib/flowchart-svg";
 
 export const maxDuration = 90;
 
@@ -67,14 +71,26 @@ async function enhanceImagePrompt(rawPrompt: string, geminiKey: string) {
       .replace(/^(image|picture|pic|photo|wallpaper|artwork|drawing|tasveer)\s+(of\s+)?/i, "")
       .trim() || rawPrompt;
 
+  const { matched, styleHint, specText } = buildCharacterContextBlock(rawPrompt);
+
+  const isDiagram = /\b(flow\s*chart|flowchart|diagram|mind\s*map|mindmap|infographic|chart|schematic|anatomy|cycle|hierarchy|blueprint|architecture)\b/i.test(
+    rawPrompt
+  );
+  const isPersonSubject =
+    matched.length > 0 ||
+    /\b(person|man|woman|boy|girl|portrait|selfie|king|queen|warrior|hero|knight|doctor|teacher|student|actor|singer|bride|groom|face|character)\b/i.test(
+      rawPrompt
+    );
   const wantsFullBody = /\b(full|full\s*body|head\s*to\s*toe|standing)\b/i.test(
     rawPrompt
   );
-  const framingHint = wantsFullBody
-    ? "Full-body head-to-toe wide shot cleanly framed with generous space above head and below feet"
-    : "Waist-up medium shot cleanly framed with full head, crown/hair, shoulders, hands, and upper body visible with headroom";
-
-  const { matched, styleHint, specText } = buildCharacterContextBlock(rawPrompt);
+  const framingHint = isDiagram
+    ? "Flat 2D educational diagram layout framed cleanly edge-to-edge with crisp white margin and zero people"
+    : isPersonSubject
+      ? wantsFullBody
+        ? "Full-body head-to-toe wide shot cleanly framed with generous space above head and below feet"
+        : "Waist-up medium shot cleanly framed with full head, crown/hair, shoulders, hands, and upper body visible with headroom"
+      : "Clean well-balanced composition centered neatly with generous margin and crisp subject clarity";
 
   const deterministicFallback =
     matched.length > 0
@@ -1155,6 +1171,12 @@ export async function POST(request: NextRequest) {
           503
         );
       }
+    } else if (isFlowchartOrMindmapPrompt(prompt)) {
+      generated = await generateFlowchartImageDataUrl(
+        prompt,
+        geminiKey,
+        pollinationsKey
+      );
     } else {
       const visualPrompt = await enhanceImagePrompt(prompt, geminiKey);
 
