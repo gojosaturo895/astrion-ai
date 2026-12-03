@@ -710,7 +710,7 @@ async function editWithPollinations(
       : { width: 1024, height: 1024 };
   const seed = Math.floor(Math.random() * 1_000_000);
 
-  for (const model of ["p-image-edit", "kontext"]) {
+  for (const model of ["kontext", "black-forest-labs/flux.1-kontext-pro"]) {
     const targetUrl = `https://gen.pollinations.ai/image/${encodeURIComponent(
       editPrompt
     )}?model=${model}&image=${encodeURIComponent(publicSourceUrl)}&width=${

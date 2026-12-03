@@ -862,8 +862,44 @@ async function generateAndPersistKeyframe(
   kfPrompt: string,
   aspectRatio: VideoRatio,
   userId: string,
-  hfToken?: string
+  hfToken?: string,
+  pollinationsKey?: string
 ): Promise<string | null> {
+  if (pollinationsKey) {
+    const dims =
+      aspectRatio === "16:9"
+        ? { width: 1280, height: 720 }
+        : aspectRatio === "9:16"
+          ? { width: 720, height: 1280 }
+          : { width: 1024, height: 1024 };
+    const seed = Math.floor(Math.random() * 1_000_000);
+    for (const model of ["zimage", "flux"]) {
+      try {
+        const res = await fetch(
+          `https://gen.pollinations.ai/image/${encodeURIComponent(
+            kfPrompt
+          )}?model=${model}&width=${dims.width}&height=${dims.height}&nologo=true&seed=${seed}`,
+          {
+            headers: {
+              Accept: "image/*",
+              Authorization: `Bearer ${pollinationsKey}`,
+            },
+            signal: AbortSignal.timeout(18_000),
+          }
+        );
+        if (!res.ok) continue;
+        const ct = res.headers.get("content-type") || "image/jpeg";
+        if (!ct.startsWith("image/")) continue;
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length < 15_000) continue;
+        const dataUrl = `data:${ct};base64,${buf.toString("base64")}`;
+        return await persistDataUrlToStorage(dataUrl, userId, "images");
+      } catch (err) {
+        console.warn(`Pollinations keyframe (${model}) fallback:`, err);
+      }
+    }
+  }
+
   const rawUrl = await generateKeyframeUrl(kfPrompt, aspectRatio, hfToken);
   if (!rawUrl) return null;
   if (!rawUrl.includes(".hf.space")) return rawUrl;
@@ -1270,7 +1306,8 @@ export async function POST(request: NextRequest) {
                     kfPrompt,
                     aspectRatio,
                     authData.user.id,
-                    hfToken
+                    hfToken,
+                    pollinationsKey
                   ).catch(() => null)
                 )
               ).then((urls) => urls.filter((u): u is string => Boolean(u))),
