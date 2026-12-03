@@ -13,6 +13,7 @@ import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 import ImageEditorModal from "@/components/ImageEditorModal";
 import ComplaintBox from "@/components/ComplaintBox";
+import { renderMotionVideoFromKeyframe } from "@/lib/motion-video";
 
 type McqQuestion = {
   question: string;
@@ -753,18 +754,25 @@ function GeneratedVideoCard({
   }, [clips, video, pack?.totalDuration]);
 
   const [activeClipIndex, setActiveClipIndex] = useState(0);
+  const [localMotionClip, setLocalMotionClip] = useState<VideoClip | null>(null);
+  const [renderingMotion, setRenderingMotion] = useState(false);
   const [showPack, setShowPack] = useState(false);
   const [copiedScene, setCopiedScene] = useState<string | null>(null);
   const [voiceMuted, setVoiceMuted] = useState(true);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
+  const mergedClips = useMemo(() => {
+    if (effectiveClips.length > 0) return effectiveClips;
+    return localMotionClip ? [localMotionClip] : [];
+  }, [effectiveClips, localMotionClip]);
+
   const safeIdx =
-    effectiveClips.length > 0
-      ? Math.min(activeClipIndex, effectiveClips.length - 1)
+    mergedClips.length > 0
+      ? Math.min(activeClipIndex, mergedClips.length - 1)
       : 0;
-  const activeClip = effectiveClips[safeIdx];
-  const totalSec = effectiveClips.reduce((acc, c) => acc + c.duration, 0);
+  const activeClip = mergedClips[safeIdx];
+  const totalSec = mergedClips.reduce((acc, c) => acc + c.duration, 0);
   const spokenFallbackText = useMemo(() => {
     const raw = pack?.spokenDialogue || pack?.voiceover || "";
     return raw
@@ -833,7 +841,7 @@ function GeneratedVideoCard({
               src={activeClip.url}
               controls
               autoPlay
-              loop={effectiveClips.length === 1}
+              loop={mergedClips.length === 1}
               muted
               playsInline
               onPlay={() => {
@@ -847,8 +855,8 @@ function GeneratedVideoCard({
                 }
               }}
               onEnded={() => {
-                if (effectiveClips.length > 1) {
-                  setActiveClipIndex((prev) => (prev + 1) % effectiveClips.length);
+                if (mergedClips.length > 1) {
+                  setActiveClipIndex((prev) => (prev + 1) % mergedClips.length);
                 }
               }}
               className="generated-video"
@@ -866,13 +874,13 @@ function GeneratedVideoCard({
               </>
             )}
           </div>
-          {effectiveClips.length > 1 && (
+          {mergedClips.length > 1 && (
             <div className="clip-timeline-bar">
               <span className="clip-timeline-total">
-                Part {safeIdx + 1}/{effectiveClips.length} · {totalSec}s total
+                Part {safeIdx + 1}/{mergedClips.length} · {totalSec}s total
               </span>
               <div className="clip-pills">
-                {effectiveClips.map((c, cIdx) => (
+                {mergedClips.map((c, cIdx) => (
                   <button
                     key={cIdx}
                     type="button"
@@ -891,6 +899,15 @@ function GeneratedVideoCard({
           <img src={keyframe} alt={pack?.title || "Video keyframe"} className="generated-video" />
           <span className="video-rendering-badge">🎬 Animating Scene 1...</span>
         </div>
+      ) : keyframe ? (
+        <div className="video-keyframe-preview">
+          <img src={keyframe} alt={pack?.title || "Video keyframe"} className="generated-video" />
+          <span className="video-rendering-badge">
+            {renderingMotion
+              ? "🎬 Rendering Motion Video..."
+              : "Cloud GPU busy — Tap Play Motion Video"}
+          </span>
+        </div>
       ) : (
         <div className="image-fallback-note">
           Video GPU queue is busy right now. Tap Regenerate Video to render again.
@@ -898,15 +915,43 @@ function GeneratedVideoCard({
       )}
 
       <div className="image-card-actions">
+        {!activeClip && keyframe && !disabled && (
+          <button
+            type="button"
+            className="download-image-btn"
+            disabled={renderingMotion}
+            onClick={async () => {
+              setRenderingMotion(true);
+              try {
+                const res = await renderMotionVideoFromKeyframe(
+                  keyframe,
+                  pack?.aspectRatio || "9:16",
+                  pack?.totalDuration || 5
+                );
+                if (res) {
+                  setLocalMotionClip({
+                    url: res.url,
+                    duration: res.duration,
+                    label: `Motion Render (${res.duration}s)`,
+                  });
+                }
+              } finally {
+                setRenderingMotion(false);
+              }
+            }}
+          >
+            {renderingMotion ? "⏳ Rendering..." : "▶ Play Motion Video"}
+          </button>
+        )}
         {activeClip && (
           <a
             href={activeClip.url}
-            download={`astrion-video-${index + 1}${effectiveClips.length > 1 ? `-part${safeIdx + 1}` : ""}.mp4`}
+            download={`astrion-video-${index + 1}${mergedClips.length > 1 ? `-part${safeIdx + 1}` : ""}.${activeClip.url.startsWith("blob:") ? "webm" : "mp4"}`}
             target="_blank"
             rel="noopener noreferrer"
             className="download-image-btn"
           >
-            ↓ Download {effectiveClips.length > 1 ? `Scene ${safeIdx + 1} MP4` : "MP4"}
+            ↓ Download {mergedClips.length > 1 ? `Scene ${safeIdx + 1}` : "Video"}
           </a>
         )}
         {onRegenerate && (
@@ -1735,7 +1780,12 @@ export default function Home() {
 
         const sceneDef = pack?.scenes?.[sIdx];
         let renderRes: Response | null = null;
-        let renderData: { video?: string; clips?: VideoClip[]; error?: string } = {};
+        let renderData: {
+          video?: string;
+          clips?: VideoClip[];
+          error?: string;
+          code?: string;
+        } = {};
 
         for (let attempt = 0; attempt < 2; attempt++) {
           if (controller.signal.aborted) break;
@@ -1771,24 +1821,53 @@ export default function Home() {
                 video?: string;
                 clips?: VideoClip[];
                 error?: string;
+                code?: string;
               })
             : {};
 
-          if (renderRes && renderRes.ok) break;
+          if ((renderRes && renderRes.ok) || renderData.code === "GPU_BUSY") {
+            break;
+          }
         }
 
         if (!renderRes || !renderRes.ok) {
           if (sIdx === 0) {
+            const fallbackImg = compactImgToSend || imgToSend || keyframeUrl;
+            let motionFallback: { url: string; duration: number } | null = null;
+            if (fallbackImg && !controller.signal.aborted) {
+              setVideoProgressText(
+                "Cloud GPU busy — rendering smooth cinematic motion video..."
+              );
+              motionFallback = await renderMotionVideoFromKeyframe(
+                fallbackImg,
+                ratio,
+                totalDur
+              );
+            }
+
             setMessages((previous) => {
               const updated = [...previous];
               const last = updated[updated.length - 1];
               if (last && last.role === "assistant") {
-                updated[updated.length - 1] = {
-                  ...last,
-                  content:
-                    renderData.error ||
-                    "Video GPU is busy right now. Tap Regenerate Video to retry.",
-                };
+                updated[updated.length - 1] = motionFallback
+                  ? {
+                      ...last,
+                      content: `AI Motion Video (${motionFallback.duration}s · ${ratio}) ready: ${pack?.title || prompt} (Cloud GPU busy — tap ↻ Regenerate Video later for Wan 2.2 AI render)`,
+                      video: motionFallback.url,
+                      clips: [
+                        {
+                          url: motionFallback.url,
+                          duration: motionFallback.duration,
+                          label: `Motion Render (${motionFallback.duration}s)`,
+                        },
+                      ],
+                    }
+                  : {
+                      ...last,
+                      content:
+                        renderData.error ||
+                        "Video GPU is busy right now. Tap Regenerate Video to retry.",
+                    };
               }
               return updated;
             });

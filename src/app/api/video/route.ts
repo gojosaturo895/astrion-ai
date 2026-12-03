@@ -40,6 +40,7 @@ type Message = {
   image?: string;
   video?: string;
   audio?: string;
+  keyframe?: string;
   clips?: VideoClip[];
   videoPack?: VideoDirectorPack;
 };
@@ -231,10 +232,15 @@ async function buildDirectorPack(
   try {
     const ai = new GoogleGenAI({ apiKey: geminiKey });
     const primaryModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-    const modelsToTry =
-      primaryModel === "gemini-3.5-flash-lite"
-        ? [primaryModel, "gemini-3.1-flash-lite"]
-        : [primaryModel, "gemini-3.5-flash-lite"];
+    const modelsToTry = Array.from(
+      new Set([
+        primaryModel,
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-3.6-flash",
+      ])
+    );
 
     const { styleHint, specText } = buildCharacterContextBlock(rawPrompt);
 
@@ -380,6 +386,81 @@ async function buildDirectorPack(
     }
   } catch (err) {
     console.warn("Director pack fallback:", err);
+  }
+
+  // Backup LLM Director Pack via Pollinations when Gemini is experiencing 503 spikes.
+  try {
+    const polRes = await fetch("https://text.pollinations.ai/openai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "openai",
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content:
+              'Return ONLY valid JSON with shape {"title": string, "hook": string, "keyframePrompt": string, "motionPrompt": string, "scenes": [{"label": string, "camera": string, "prompt": string, "keyframePrompt": string}], "spokenDialogue": string, "voiceover": string, "caption": string}. Write keyframePrompt and motionPrompt in vivid English.',
+          },
+          {
+            role: "user",
+            content: `Create a ${totalDuration}s ${aspectRatio} AI video plan (${Math.max(1, sceneCount)} scenes) for: ${rawPrompt}. Voice language: ${voiceLang}.`,
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(9000),
+    });
+    if (polRes.ok) {
+      const polJson = (await polRes.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const raw = polJson.choices?.[0]?.message?.content?.trim() || "";
+      const jsonMatch = raw.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]) as Partial<VideoDirectorPack>;
+        const needed = Math.max(1, sceneCount);
+        const parsedScenes: VideoScene[] =
+          Array.isArray(parsed.scenes) && parsed.scenes.length > 0
+            ? parsed.scenes.slice(0, 4).map((s, idx) => ({
+                label: String(s.label || `Scene ${idx + 1}`).trim(),
+                camera: String(s.camera || "Cinematic motion").trim(),
+                prompt: String(
+                  s.prompt || parsed.motionPrompt || fallbackPack.motionPrompt
+                ).trim(),
+                keyframePrompt: String(
+                  s.keyframePrompt ||
+                    parsed.keyframePrompt ||
+                    fallbackPack.keyframePrompt
+                ).trim(),
+              }))
+            : [];
+        while (parsedScenes.length < needed) {
+          parsedScenes.push(
+            fallbackPack.scenes[parsedScenes.length] || fallbackPack.scenes[0]
+          );
+        }
+        return {
+          title: String(parsed.title || fallbackPack.title).trim(),
+          aspectRatio,
+          totalDuration,
+          hook: String(parsed.hook || fallbackPack.hook).trim(),
+          keyframePrompt: String(
+            parsed.keyframePrompt || fallbackPack.keyframePrompt
+          ).trim(),
+          motionPrompt: String(
+            parsed.motionPrompt || fallbackPack.motionPrompt
+          ).trim(),
+          scenes: parsedScenes,
+          spokenDialogue: String(
+            parsed.spokenDialogue || fallbackPack.spokenDialogue || ""
+          ).trim(),
+          voiceover: String(parsed.voiceover || fallbackPack.voiceover).trim(),
+          caption: String(parsed.caption || fallbackPack.caption).trim(),
+        };
+      }
+    }
+  } catch (polErr) {
+    console.warn("Pollinations director fallback failed:", polErr);
   }
 
   return fallbackPack;
@@ -1160,11 +1241,11 @@ export async function POST(request: NextRequest) {
           : Promise.race([
               generateKeyframeUrl(firstKeyframePrompt, aspectRatio, hfToken),
               new Promise<null>((resolve) =>
-                setTimeout(() => resolve(null), 16_000)
+                setTimeout(() => resolve(null), 24_000)
               ),
             ]);
 
-      const [keyframeUrl, rawAudioUrl, storedUserImage] = await Promise.all([
+      const [rawKeyframeUrl, rawAudioUrl, storedUserImage] = await Promise.all([
         boundedKeyframePromise,
         generateGeminiTtsAudio(
           directorPack.spokenDialogue || directorPack.voiceover || prompt,
@@ -1176,9 +1257,28 @@ export async function POST(request: NextRequest) {
           : Promise.resolve(remoteImageUrl),
       ]);
 
+      let keyframeUrl = rawKeyframeUrl;
+      if (rawKeyframeUrl && rawKeyframeUrl.includes(".hf.space")) {
+        try {
+          const kfImg = await resolveImageBytes(rawKeyframeUrl, "", hfToken);
+          if (kfImg && kfImg.buffer.length > 0) {
+            const kfDataUrl = `data:${kfImg.mimeType};base64,${kfImg.buffer.toString("base64")}`;
+            keyframeUrl = await persistDataUrlToStorage(
+              kfDataUrl,
+              authData.user.id,
+              "images"
+            );
+          }
+        } catch (kfPersistErr) {
+          console.warn("Keyframe storage persist skipped:", kfPersistErr);
+        }
+      }
+
       const audioUrl = rawAudioUrl
         ? await persistDataUrlToStorage(rawAudioUrl, authData.user.id, "audio")
         : null;
+
+      const persistedKeyframe = keyframeUrl || storedUserImage || null;
 
       const newHistory: Message[] = [
         ...history,
@@ -1190,6 +1290,7 @@ export async function POST(request: NextRequest) {
         {
           role: "assistant",
           content: `Creating ${totalDuration}s AI Video (${aspectRatio}): ${directorPack.title}...`,
+          ...(persistedKeyframe ? { keyframe: persistedKeyframe } : {}),
           ...(audioUrl ? { audio: audioUrl } : {}),
           clips: [],
           videoPack: directorPack,
@@ -1231,7 +1332,7 @@ export async function POST(request: NextRequest) {
         success: true,
         chatId: savedChatId,
         videoPack: directorPack,
-        keyframeUrl,
+        keyframeUrl: persistedKeyframe,
         audioUrl,
         totalDuration,
         sceneCount,
@@ -1252,9 +1353,13 @@ export async function POST(request: NextRequest) {
       );
 
       if (!clipRes) {
-        return errorResponse(
-          "Video GPU is busy right now. Please tap Regenerate Video.",
-          502
+        return NextResponse.json(
+          {
+            error:
+              "Cloud video GPU quota is currently busy — rendered smooth motion fallback instead. Tap Regenerate Video later to retry cloud GPU.",
+            code: "GPU_BUSY",
+          },
+          { status: 502 }
         );
       }
 
