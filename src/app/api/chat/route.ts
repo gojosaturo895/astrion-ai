@@ -62,40 +62,58 @@ async function generateWithPollinationsText(
     { role: "user", content: userContent },
   ];
 
-  const endpoint = pollinationsKey
-    ? "https://gen.pollinations.ai/v1/chat/completions"
-    : "https://text.pollinations.ai/openai";
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-  if (pollinationsKey) {
-    headers.Authorization = `Bearer ${pollinationsKey}`;
-  }
+  const attempts: Array<{ endpoint: string; headers: Record<string, string> }> =
+    pollinationsKey
+      ? [
+          {
+            endpoint: "https://gen.pollinations.ai/v1/chat/completions",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${pollinationsKey}`,
+            },
+          },
+          {
+            endpoint: "https://text.pollinations.ai/openai",
+            headers: { "Content-Type": "application/json" },
+          },
+        ]
+      : [
+          {
+            endpoint: "https://text.pollinations.ai/openai",
+            headers: { "Content-Type": "application/json" },
+          },
+        ];
 
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      model: "openai",
-      messages,
-      temperature: 0.7,
-    }),
-    signal: AbortSignal.timeout(25_000),
-  });
+  let lastErr: unknown = null;
+  for (const target of attempts) {
+    try {
+      const res = await fetch(target.endpoint, {
+        method: "POST",
+        headers: target.headers,
+        body: JSON.stringify({
+          model: "openai",
+          messages,
+          temperature: 0.7,
+        }),
+        signal: AbortSignal.timeout(25_000),
+      });
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    throw new Error(errText || `Pollinations text HTTP ${res.status}`);
-  }
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        lastErr = new Error(errText || `Pollinations text HTTP ${res.status}`);
+        continue;
+      }
 
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const reply = data.choices?.[0]?.message?.content?.trim();
-  if (!reply) {
-    throw new Error("Fallback AI returned an empty response.");
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const reply = data.choices?.[0]?.message?.content?.trim();
+      if (reply) return reply;
+    } catch (err) {
+      lastErr = err;
+    }
   }
-  return reply;
+  throw lastErr ?? new Error("Fallback AI returned an empty response.");
 }
 
 async function openGeminiStreamWithFirstChunk(
@@ -111,7 +129,7 @@ async function openGeminiStreamWithFirstChunk(
 } | null> {
   const startedAt = Date.now();
   for (const candidateModel of modelsToTry) {
-    if (Date.now() - startedAt > 18_000) break;
+    if (Date.now() - startedAt > 16_000) break;
     try {
       const stream = await Promise.race([
         ai.models.generateContentStream({
@@ -129,16 +147,22 @@ async function openGeminiStreamWithFirstChunk(
       ]);
 
       const iterator = stream[Symbol.asyncIterator]();
-      const firstResult = await Promise.race([
-        iterator.next(),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error(`${candidateModel} first-chunk timeout`)), 5500)
-        ),
-      ]);
-
-      if (!firstResult.done) {
-        const firstDelta = firstResult.value?.text || "";
-        return { firstDelta, iterator };
+      const chunkDeadline = Date.now() + 5500;
+      while (Date.now() < chunkDeadline) {
+        const step = await Promise.race([
+          iterator.next(),
+          new Promise<never>((_, reject) =>
+            setTimeout(
+              () => reject(new Error(`${candidateModel} first-chunk timeout`)),
+              Math.max(500, chunkDeadline - Date.now())
+            )
+          ),
+        ]);
+        if (step.done) break;
+        const firstDelta = step.value?.text || "";
+        if (firstDelta.trim()) {
+          return { firstDelta, iterator };
+        }
       }
     } catch (err) {
       console.warn(`Model ${candidateModel} failed, trying fallback:`, err);
@@ -309,9 +333,9 @@ export async function POST(request: NextRequest) {
       contents
     );
 
+    const pollinationsKey = process.env.POLLINATIONS_API_KEY || "";
     let fallbackReply = "";
     if (!geminiStream) {
-      const pollinationsKey = process.env.POLLINATIONS_API_KEY || "";
       try {
         fallbackReply = await generateWithPollinationsText(
           recentHistory,
@@ -333,23 +357,41 @@ export async function POST(request: NextRequest) {
         let answer = "";
         try {
           if (geminiStream) {
-            if (geminiStream.firstDelta) {
-              answer += geminiStream.firstDelta;
-              controller.enqueue(
-                encoder.encode(
-                  JSON.stringify({ delta: geminiStream.firstDelta }) + "\n"
-                )
-              );
-            }
-            while (true) {
-              const step = await geminiStream.iterator.next();
-              if (step.done) break;
-              const delta = step.value?.text || "";
-              if (delta) {
-                answer += delta;
+            try {
+              if (geminiStream.firstDelta) {
+                answer += geminiStream.firstDelta;
                 controller.enqueue(
-                  encoder.encode(JSON.stringify({ delta }) + "\n")
+                  encoder.encode(
+                    JSON.stringify({ delta: geminiStream.firstDelta }) + "\n"
+                  )
                 );
+              }
+              while (true) {
+                const step = await geminiStream.iterator.next();
+                if (step.done) break;
+                const delta = step.value?.text || "";
+                if (delta) {
+                  answer += delta;
+                  controller.enqueue(
+                    encoder.encode(JSON.stringify({ delta }) + "\n")
+                  );
+                }
+              }
+            } catch (streamErr) {
+              console.warn("Gemini mid-stream error, checking fallback:", streamErr);
+              if (!answer.trim()) {
+                const midFallback = await generateWithPollinationsText(
+                  recentHistory,
+                  message,
+                  imageData,
+                  pollinationsKey
+                );
+                answer = midFallback;
+                controller.enqueue(
+                  encoder.encode(JSON.stringify({ delta: midFallback }) + "\n")
+                );
+              } else {
+                throw streamErr;
               }
             }
           } else {
