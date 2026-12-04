@@ -61,14 +61,124 @@ function errorResponse(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
 }
 
-async function enhanceImagePrompt(rawPrompt: string, geminiKey: string) {
+async function callTextEnhancer(
+  systemInstruction: string,
+  userBody: string,
+  geminiKey: string,
+  pollinationsKey: string,
+  options?: { temperature?: number; maxOutputTokens?: number; timeoutMs?: number }
+): Promise<string | null> {
+  const temperature = options?.temperature ?? 0.35;
+  const maxOutputTokens = options?.maxOutputTokens ?? 220;
+  const timeoutMs = options?.timeoutMs ?? 4500;
+
+  if (geminiKey) {
+    try {
+      const ai = new GoogleGenAI({ apiKey: geminiKey });
+      const primaryModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+      const modelsToTry =
+        primaryModel === "gemini-3.5-flash-lite"
+          ? [primaryModel, "gemini-3.1-flash-lite"]
+          : [primaryModel, "gemini-3.5-flash-lite"];
+
+      for (const model of modelsToTry) {
+        try {
+          const result = await Promise.race([
+            ai.models.generateContent({
+              model,
+              contents: userBody,
+              config: {
+                systemInstruction,
+                temperature,
+                maxOutputTokens,
+              },
+            }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error("Prompt enhancer timeout")), timeoutMs)
+            ),
+          ]);
+          const enhanced = result.text?.trim().replace(/^["']|["']$/g, "");
+          if (enhanced) return enhanced;
+        } catch (err) {
+          console.warn(`Prompt enhancer Gemini ${model} failed:`, err);
+        }
+      }
+    } catch (err) {
+      console.warn("Prompt enhancer Gemini init fallback:", err);
+    }
+  }
+
+  // Pollinations OpenAI-compatible text fallback (translates Roman Urdu/Hindi reliably when Gemini is busy)
+  const pollEndpoints: Array<{ url: string; headers: Record<string, string> }> = [];
+  if (pollinationsKey) {
+    pollEndpoints.push({
+      url: "https://gen.pollinations.ai/v1/chat/completions",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${pollinationsKey}`,
+      },
+    });
+  }
+  pollEndpoints.push({
+    url: "https://text.pollinations.ai/openai",
+    headers: { "Content-Type": "application/json" },
+  });
+
+  for (const endpoint of pollEndpoints) {
+    try {
+      const res = await fetch(endpoint.url, {
+        method: "POST",
+        headers: endpoint.headers,
+        body: JSON.stringify({
+          model: "openai",
+          messages: [
+            { role: "system", content: systemInstruction },
+            { role: "user", content: userBody },
+          ],
+          temperature,
+          max_tokens: maxOutputTokens,
+        }),
+        signal: AbortSignal.timeout(7000),
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const enhanced = data?.choices?.[0]?.message?.content
+        ?.trim()
+        .replace(/^["']|["']$/g, "");
+      if (enhanced && !enhanced.startsWith("<") && enhanced.length >= 6) {
+        return enhanced;
+      }
+    } catch (err) {
+      console.warn(`Prompt enhancer Pollinations (${endpoint.url}) failed:`, err);
+    }
+  }
+
+  return null;
+}
+
+async function enhanceImagePrompt(
+  rawPrompt: string,
+  geminiKey: string,
+  pollinationsKey = ""
+) {
   const cleaned =
     rawPrompt
       .replace(
-        /^(please\s+)?(make|create|generate|draw|paint|sketch|design|show|render|banao|bana\s+do|dikhao)\s+(me\s+)?(a|an|the)?\s*/i,
+        /^(?:(?:please|plz|pls)\s+)?(?:(?:mujhe|mujh|mujhko|mere\s+liye|hamain|hamein|humein|yar|yaar|bro)\s+)?(?:(?:ek|aik|a|an|the)\s+)?(?:make|create|generate|draw|paint|sketch|design|show|render|bna\s+ka\s+do|bana\s+ka\s+do|bana\s+kar\s+do|bna\s+kar\s+do|bna\s+do|bana\s+do|bnado|banado|bnao|banao|bna|dikha\s+do|dikhao|chahiye|chaiya|chiya)?\s*(?:me\s+)?(?:a|an|the|ek|aik)?\s*/i,
         ""
       )
-      .replace(/^(image|picture|pic|photo|wallpaper|artwork|drawing|tasveer)\s+(of\s+)?/i, "")
+      .replace(
+        /^(?:image|picture|pic|photo|wallpaper|artwork|drawing|illustration|tasveer|tasweer|fotu)\s+(?:of\s+|ki\s+|ka\s+|ke\s+)?/i,
+        ""
+      )
+      .replace(
+        /\s+(?:ki|ka|ke)\s+(?:(?:ek|aik|hd|4k|real|realistic)\s+)*(?:image|picture|pic|photo|wallpaper|artwork|drawing|illustration|tasveer|tasweer|fotu)(?:\s+(?:bna|bana|bnao|banao|bnado|banado|bna\s+do|bana\s+do|bna\s+ka\s+do|bana\s+ka\s+do|bana\s+kar\s+do|bna\s+kar\s+do|dikhao|dikha\s+do|chahiye|chaiya|chiya|please|plz|pls))*\s*$/i,
+        ""
+      )
+      .replace(
+        /\s+(?:(?:image|picture|pic|photo|wallpaper|tasveer|tasweer|fotu)\s+)?(?:bna\s+ka\s+do|bana\s+ka\s+do|bana\s+kar\s+do|bna\s+kar\s+do|bna\s+do|bana\s+do|bnado|banado|bnao|banao|bna|dikha\s+do|dikhao|chahiye|chaiya|chiya|please|plz|pls)+\s*$/i,
+        ""
+      )
       .trim() || rawPrompt;
 
   const { matched, styleHint, specText } = buildCharacterContextBlock(rawPrompt);
@@ -97,66 +207,37 @@ async function enhanceImagePrompt(rawPrompt: string, geminiKey: string) {
       ? `${framingHint} of ${matched.map((m) => m.visualSpec).join(" alongside ")}, scene: ${cleaned}, ${styleHint}`
       : `${framingHint} of ${cleaned}, ${styleHint}`;
 
-  if (!geminiKey) {
-    return deterministicFallback;
-  }
+  const promptBody = [
+    `User request: "${rawPrompt}"`,
+    `Cleaned core subject: "${cleaned}"`,
+    `Framing requirement: ${framingHint}`,
+    `Required visual medium/style: ${styleHint}`,
+    specText
+      ? `STRICT CHARACTER / DEITY VISUAL SPECS (preserve each character's unique identity cleanly with ZERO trait mixing):\n${specText}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 
-  try {
-    const ai = new GoogleGenAI({ apiKey: geminiKey });
-    const primaryModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-    const modelsToTry =
-      primaryModel === "gemini-3.5-flash-lite"
-        ? [primaryModel, "gemini-3.1-flash-lite"]
-        : [primaryModel, "gemini-3.5-flash-lite"];
+  const enhanced = await callTextEnhancer(
+    "Turn the user's request (which may be in English, Roman Urdu, Hindi, or mixed Urdu-English) into one vivid, ultra-crisp English text-to-image prompt (max 105 words). CRITICAL RULES:\n1. Translate any Roman Urdu/Hindi words accurately into rich English scenery/subject details (e.g., 'mujh umerkot ki image bna ka do' -> scenic photograph of historic Umerkot city and Umerkot Fort in Sindh, Pakistan).\n2. NEVER confuse characters! Distinguish each requested character or Hindu deity strictly by their authentic face, hair, eyes, markings, attire, weapon/props, and art style (for example: Gojo vs Sukuna vs Kakashi vs Killua vs Toshiro vs Kaneki vs Goku vs Naruto; Lord Krishna vs Lord Shiva vs Hanuman vs Rama vs Ganesha). Keep traits completely distinct when multiple characters appear together.\n3. Respect sacred Hindu Gods/Lords (Krishna, Shiva, Hanuman, Rama, Ganesha, Durga, Kali, Saraswati, Lakshmi) using authentic traditional Indian devotional iconography & majestic serene style (never turn Hindu deities into anime characters unless the user explicitly asks for anime).\n4. Respect anime subjects with authentic 2D Japanese studio anime illustration style (never 3D CGI unless asked).\n5. Follow the requested framing strictly: include full head/hair/crown ONLY when people/characters are requested; for cities, landmarks, nature, objects, or diagrams, focus cleanly on the subject with zero random people or faces.\n6. Output ONLY the enhanced prompt text, no quotes or markdown.",
+    promptBody,
+    geminiKey,
+    pollinationsKey,
+    { temperature: 0.35, maxOutputTokens: 220, timeoutMs: 4500 }
+  );
 
-    const promptBody = [
-      `User request: "${rawPrompt}"`,
-      `Framing requirement: ${framingHint}`,
-      `Required visual medium/style: ${styleHint}`,
-      specText
-        ? `STRICT CHARACTER / DEITY VISUAL SPECS (preserve each character's unique identity cleanly with ZERO trait mixing):\n${specText}`
-        : "",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-
-    for (const model of modelsToTry) {
-      try {
-        const result = await Promise.race([
-          ai.models.generateContent({
-            model,
-            contents: promptBody,
-            config: {
-              systemInstruction:
-                "Turn the user's request into one vivid, ultra-crisp English text-to-image prompt (max 105 words). CRITICAL RULES:\n1. NEVER confuse characters! Distinguish each requested character or Hindu deity strictly by their authentic face, hair, eyes, markings, attire, weapon/props, and art style (for example: Gojo vs Sukuna vs Kakashi vs Killua vs Toshiro vs Kaneki vs Goku vs Naruto; Lord Krishna vs Lord Shiva vs Hanuman vs Rama vs Ganesha). Keep traits completely distinct when multiple characters appear together.\n2. Respect sacred Hindu Gods/Lords (Krishna, Shiva, Hanuman, Rama, Ganesha, Durga, Kali, Saraswati, Lakshmi) using authentic traditional Indian devotional iconography & majestic serene style (never turn Hindu deities into anime characters unless the user explicitly asks for anime).\n3. Respect anime subjects with authentic 2D Japanese studio anime illustration style (never 3D CGI unless asked).\n4. Follow the requested framing strictly with full head/hair/crown visible.\n5. Output ONLY the enhanced prompt text, no quotes or markdown.",
-              temperature: 0.4,
-              maxOutputTokens: 220,
-            },
-          }),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error("Prompt enhancer timeout")), 7500)
-          ),
-        ]);
-
-        const enhanced = result.text?.trim().replace(/^["']|["']$/g, "");
-        if (!enhanced) continue;
-
-        if (
-          matched.some((m) => m.id === "gojo") &&
-          !/\b(blindfold|mask)\b/i.test(rawPrompt) &&
-          /\b(wearing|wears|with)\s+(a\s+)?(black\s+)?(cloth\s+)?(blindfold|mask)\b/i.test(
-            enhanced
-          )
-        ) {
-          return deterministicFallback;
-        }
-        return enhanced;
-      } catch (innerErr) {
-        console.warn(`Prompt enhancer ${model} failed:`, innerErr);
-      }
+  if (enhanced) {
+    if (
+      matched.some((m) => m.id === "gojo") &&
+      !/\b(blindfold|mask)\b/i.test(rawPrompt) &&
+      /\b(wearing|wears|with)\s+(a\s+)?(black\s+)?(cloth\s+)?(blindfold|mask)\b/i.test(
+        enhanced
+      )
+    ) {
+      return deterministicFallback;
     }
-  } catch (err) {
-    console.warn("Prompt enhancer fallback:", err);
+    return enhanced;
   }
 
   return deterministicFallback;
@@ -589,12 +670,16 @@ async function resolveImageInput(input: string): Promise<ResolvedImage> {
   };
 }
 
-async function enhanceEditPrompt(rawPrompt: string, geminiKey: string) {
+async function enhanceEditPrompt(
+  rawPrompt: string,
+  geminiKey: string,
+  pollinationsKey = ""
+) {
   const cleaned =
     rawPrompt
       .replace(/^(?:\[Edit\s*Image\]\s*)+/i, "")
       .replace(
-        /^(please\s+)?(edit|modify|change|update|fix|retouch|karo|kardo|kar\s+do|banao)\s+(this|the|my|ye|is)?\s*(image|photo|pic|picture|tasveer)?\s*[:,-]?\s*/i,
+        /^(?:(?:please|plz|pls)\s+)?(?:(?:mujhe|mujh|mujhko|mere\s+liye)\s+)?(?:edit|modify|change|update|fix|retouch|karo|kardo|kar\s+do|bnao|banao|bna\s+do|bana\s+do|bna\s+ka\s+do|bana\s+ka\s+do|bana\s+kar\s+do)\s+(this|the|my|ye|is)?\s*(image|photo|pic|picture|tasveer|tasweer|fotu)?\s*[:,-]?\s*/i,
         ""
       )
       .trim() || rawPrompt.trim();
@@ -605,53 +690,22 @@ async function enhanceEditPrompt(rawPrompt: string, geminiKey: string) {
       ? `${cleaned} (${matched.map((m) => m.name).join(", ")})`
       : cleaned;
 
-  if (!geminiKey) {
-    return fallback;
-  }
+  const promptBody = [
+    `User image edit request: "${rawPrompt}"`,
+    specText ? `Character visual reference (only if asked to add/change them):\n${specText}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 
-  try {
-    const ai = new GoogleGenAI({ apiKey: geminiKey });
-    const primaryModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-    const modelsToTry =
-      primaryModel === "gemini-3.5-flash-lite"
-        ? [primaryModel, "gemini-3.1-flash-lite"]
-        : [primaryModel, "gemini-3.5-flash-lite"];
+  const enhanced = await callTextEnhancer(
+    "Rewrite the user's image-editing request (which may be in English, Hindi, or Roman Urdu) into one concise, crystal-clear English image-edit instruction (max 65 words). Preserve the original subject's face, pose, composition, and untouched details unless the user asks to change them. Output ONLY the edit instruction text without quotes or markdown.",
+    promptBody,
+    geminiKey,
+    pollinationsKey,
+    { temperature: 0.25, maxOutputTokens: 160, timeoutMs: 4500 }
+  );
 
-    const promptBody = [
-      `User image edit request: "${rawPrompt}"`,
-      specText ? `Character visual reference (only if asked to add/change them):\n${specText}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-
-    for (const model of modelsToTry) {
-      try {
-        const result = await Promise.race([
-          ai.models.generateContent({
-            model,
-            contents: promptBody,
-            config: {
-              systemInstruction:
-                "Rewrite the user's image-editing request (which may be in English, Hindi, or Roman Urdu) into one concise, crystal-clear English image-edit instruction (max 65 words). Preserve the original subject's face, pose, composition, and untouched details unless the user asks to change them. Output ONLY the edit instruction text without quotes or markdown.",
-              temperature: 0.25,
-              maxOutputTokens: 160,
-            },
-          }),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error("Edit prompt enhancer timeout")), 6000)
-          ),
-        ]);
-        const enhanced = result.text?.trim().replace(/^["']|["']$/g, "");
-        if (enhanced) return enhanced;
-      } catch (err) {
-        console.warn(`Edit prompt enhancer ${model} failed:`, err);
-      }
-    }
-  } catch (err) {
-    console.warn("Edit prompt enhancer fallback:", err);
-  }
-
-  return fallback;
+  return enhanced || fallback;
 }
 
 async function editWithGemini(
@@ -1098,7 +1152,11 @@ export async function POST(request: NextRequest) {
             "images"
           );
 
-      const editInstruction = await enhanceEditPrompt(prompt, geminiKey);
+      const editInstruction = await enhanceEditPrompt(
+        prompt,
+        geminiKey,
+        pollinationsKey
+      );
 
       if (geminiKey) {
         try {
@@ -1178,7 +1236,11 @@ export async function POST(request: NextRequest) {
         pollinationsKey
       );
     } else {
-      const visualPrompt = await enhanceImagePrompt(prompt, geminiKey);
+      const visualPrompt = await enhanceImagePrompt(
+        prompt,
+        geminiKey,
+        pollinationsKey
+      );
 
       // Try configured providers in order, then fall back to free endpoints.
       if (pollinationsKey) {

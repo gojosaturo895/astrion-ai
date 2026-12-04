@@ -78,13 +78,19 @@ type Chat = {
 };
 
 const NON_IMAGE_NOUNS =
-  /\b(mcq|mcqs|quiz|test|exam|video|videos|youtube|short|shorts|reel|reels|flow|veo|prompt|prompts|script|story|stories|code|coding|app|website|site|webpage|page|component|program|function|api|sql|database|javascript|typescript|python|html|css|react|nextjs|java|calculator|plan|schedule|list|ideas|idea|poem|essay|email|letter|resume|joke|comedy|song|lyrics|summary|table|chart|note|notes|game|bot|project|tutorial|guide|explain|difference|how|why|what|when|who|laugh|smile|sense|sure)\b/i;
+  /\b(mcq|mcqs|quiz|test|exam|video|videos|youtube|short|shorts|reel|reels|flow|veo|prompt|prompts|script|story|stories|code|coding|app|website|site|webpage|page|component|program|function|api|sql|database|javascript|typescript|python|html|css|react|nextjs|java|calculator|plan|schedule|list|ideas|idea|poem|essay|email|letter|resume|joke|comedy|song|lyrics|summary|table|note|notes|game|bot|project|tutorial|guide|explain|difference|how|why|what|when|who|laugh|smile|sense|sure|error|bug|fix|upload|download)\b/i;
 
 const EXPLICIT_IMAGE_WORDS =
-  /\b(image|images|img|picture|pictures|pic|pics|photo|photos|wallpaper|wallpapers|poster|avatar|portrait|logo|illustration|artwork|sketch|painting|thumbnail|tasveer|art)\b/i;
+  /\b(image|images|img|picture|pictures|pic|pics|photo|photos|fotu|wallpaper|wallpapers|poster|avatar|portrait|logo|illustration|artwork|sketch|painting|thumbnail|tasveer|tasweer|chitra|dp|art)\b/i;
+
+const FLOWCHART_WORDS =
+  /\b(flow\s*chart|flowchart|mind\s*map|mindmap|org\s*chart|hierarchy\s*(?:chart|diagram)|block\s*diagram|tree\s*diagram)\b/i;
+
+const IMAGE_CREATION_VERBS =
+  /\b(make|draw|paint|sketch|generate|create|design|show|render|give|send|bna|bnao|bnado|bna\s*do|bna\s*ka\s*do|bna\s*kar\s*do|bnakar\s*do|bana|banao|banado|bana\s*do|bana\s*ka\s*do|bana\s*kar\s*do|banakar\s*do|banaye|dikhao|dikha\s*do|chahiye|chiya|chaiya|chaye|chaiye|dedo|de\s*do|bhejo)\b/i;
 
 const VISUAL_ACTION_START =
-  /^(please\s+)?(make|draw|paint|sketch|generate|create|design|show|render|banao|bana\s+do|dikhao)\b/i;
+  /^(please\s+)?(make|draw|paint|sketch|generate|create|design|show|render|bna|bnao|bna\s+do|banao|bana\s+do|bana\s+ka\s+do|dikhao|dikha\s+do)\b/i;
 
 const MCQ_DEFINITIONAL =
   /^(what\s+is|what\s+are|explain|define)\s+(an?\s+)?(mcqs?|quiz|multiple\s+choice)\b|\b(mcqs?|quiz)\s+(kya\s+hota|kya\s+hai|meaning)\b/i;
@@ -160,7 +166,7 @@ function isMcqIntent(text: string): boolean {
     return true;
   }
   if (
-    /\b(test|sawal|questions?)\s*(banao|bnao|banado|bana\s+do|lo|do|le\s+lo|de\s+do|taiyar\s+karo)\b/i.test(
+    /\b(test|sawal|questions?)\s*(bna|bnao|bnado|bna\s+do|bna\s+ka\s+do|banao|banado|bana\s+do|bana\s+ka\s+do|bana\s+kar\s+do|lo|do|le\s+lo|de\s+do|taiyar\s+karo|chahiye|chiya|chaiya)\b/i.test(
       trimmed
     ) ||
     /\b(ka|ki|ke)\s+(live\s+|online\s+)?(test|quiz|mcq|mcqs)\b/i.test(
@@ -183,7 +189,7 @@ function isVideoIntent(text: string): boolean {
   const explicitlyTextPromptOnly =
     /\b(only\s+prompt|sirf\s+prompt|write\s+(me\s+)?(a\s+|an\s+)?(text\s+)?(prompts?|scripts?)|prompts?\s+(likh|batao|suggest|do\s+google\s+flow\s+ke\s+liye))\b/i.test(
       trimmed
-    ) && !/\b(ai\s+video|video\s+(banao|bana|create|generate|do|chiya|chahiye))\b/i.test(trimmed);
+    ) && !/\b(ai\s+video|video\s+(bna|bnao|bna\s*do|bna\s*ka\s*do|banao|bana|create|generate|do|chiya|chaiya|chahiye))\b/i.test(trimmed);
   if (explicitlyTextPromptOnly) {
     return false;
   }
@@ -194,7 +200,7 @@ function isVideoIntent(text: string): boolean {
       trimmed
     );
   const mentionsVideoVerb =
-    /\b(make|create|generate|render|animate|turn|give|send|build|banao|bnao|banado|bana\s*do|bana\s*ka\s*do|banaye|do|dedo|de\s*do|dikhao|dikha\s*do|chahiye|chiya|chaye|jaisa|ja\s*sa|jesi)\b/i.test(
+    /\b(make|create|generate|render|animate|turn|give|send|build|bna|bnao|bnado|bna\s*do|bna\s*ka\s*do|bna\s*kar\s*do|bana|banao|banado|bana\s*do|bana\s*ka\s*do|bana\s*kar\s*do|banaye|do|dedo|de\s*do|dikhao|dikha\s*do|chahiye|chiya|chaiya|chaye|chaiye|jaisa|ja\s*sa|jesi)\b/i.test(
       trimmed
     );
 
@@ -221,16 +227,49 @@ function isVideoIntent(text: string): boolean {
 function isImageIntent(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
-  if (/^(how|what|why|when|who|explain|tell me about|write)\b/i.test(trimmed)) {
+  if (
+    /^(how|what|why|when|who|where|which|explain|define|describe|tell\s+me\s+about|write|code|summarize|translate)\b/i.test(
+      trimmed
+    )
+  ) {
     return false;
   }
+  const isRomanUrduQuestion =
+    /\b(kya\s+hai|kya\s+hota|kya\s+hote|kaisa\s+hai|kaise\s+kar|kyun|kahan\s+hai|kaun\s+hai|ke\s+bare\s+mein|samjhao|matlab\s+kya|history\s+batao)\b/i.test(
+      trimmed
+    );
+  if (isRomanUrduQuestion && !EXPLICIT_IMAGE_WORDS.test(trimmed)) {
+    return false;
+  }
+
+  // Flowchart / mindmap requests with creation intent produce crisp SVG flowcharts via /api/image.
+  if (
+    FLOWCHART_WORDS.test(trimmed) &&
+    IMAGE_CREATION_VERBS.test(trimmed) &&
+    !/\b(code|html|css|python|javascript|explain|meaning)\b/i.test(trimmed)
+  ) {
+    return true;
+  }
+
   if (NON_IMAGE_NOUNS.test(trimmed)) {
     return false;
   }
   if (EXPLICIT_IMAGE_WORDS.test(trimmed)) {
     return true;
   }
-  return VISUAL_ACTION_START.test(trimmed);
+  if (VISUAL_ACTION_START.test(trimmed)) {
+    return true;
+  }
+  // Natural Roman Urdu suffix requests like "umerkot fort dikhao" or "ek sher bna ka do"
+  if (
+    /\b(dikhao|dikha\s*do|bna\s*do|bna\s*ka\s*do|bna\s*kar\s*do|bana\s*ka\s*do|bana\s*kar\s*do)\b/i.test(
+      trimmed
+    ) &&
+    trimmed.split(/\s+/).length <= 12
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function isImageEditIntent(text: string, hasImageContext: boolean): boolean {
@@ -241,7 +280,7 @@ function isImageEditIntent(text: string, hasImageContext: boolean): boolean {
     return false;
   }
   const hasExplicitEditVerb =
-    /\b(edit|modify|change|replace|remove|erase|delete|add|put|wear|turn\s+into|convert\s+to|restyle|retouch|enhance|upscale|blur|crop|background|badlo|badal|hatao|hatado|laga\s*do|lagao|edit\s*karo|kar\s*do|bana\s*do|jaisa\s*banao|color\s*change|style\s*change)\b/i.test(
+    /\b(edit|modify|change|replace|remove|erase|delete|add|put|wear|turn\s+into|convert\s+to|restyle|retouch|enhance|upscale|blur|crop|background|bg|badlo|badal|hata|hatao|hatado|nikal|nikalo|laga\s*do|lagao|lagado|pehnado|edit\s*karo|kar\s*do|kardo|bna\s*do|bna\s*ka\s*do|bana\s*do|bana\s*ka\s*do|jaisa\s*banao|color\s*change|style\s*change)\b/i.test(
       trimmed
     );
   const isAnalysisQuestion =
