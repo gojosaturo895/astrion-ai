@@ -3,10 +3,17 @@ import { createClient } from "@supabase/supabase-js";
 import nodemailer from "nodemailer";
 import crypto from "node:crypto";
 import { saveComplaintRecord, type ComplaintRecord } from "@/lib/complaints";
+import {
+  checkMemoryRateLimit,
+  getClientIp,
+  isTrustedRequestOrigin,
+  isUserAccountBanned,
+  readJsonBodySafe,
+  RequestValidationError,
+  stripHeaderControlChars,
+} from "@/lib/security";
 
 export const maxDuration = 30;
-
-const RECENT_SUBMISSIONS = new Map<string, number>();
 
 function errorResponse(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
@@ -183,11 +190,30 @@ async function deliverComplaintToGmail(record: ComplaintRecord) {
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json().catch(() => ({}));
-    const category = String(body.category || "General").trim().slice(0, 40) || "General";
-    const subject = String(body.subject || "").trim();
+    if (!isTrustedRequestOrigin(request)) {
+      return errorResponse("Untrusted request origin.", 403);
+    }
+
+    const clientIp = getClientIp(request);
+    const ipBurst = checkMemoryRateLimit(`complaint-ip:${clientIp}`, 4, 5 * 60_000);
+    if (!ipBurst.allowed) {
+      return errorResponse(
+        "Too many complaints sent recently. Please wait a few minutes.",
+        429
+      );
+    }
+
+    const body = await readJsonBodySafe(request, 32 * 1024, {
+      requireJsonContentType: true,
+    });
+    const category =
+      stripHeaderControlChars(String(body.category || "General")).slice(0, 40) ||
+      "General";
+    const subject = stripHeaderControlChars(String(body.subject || ""));
     const message = String(body.message || "").trim();
-    const rawContactEmail = String(body.email || "").trim().toLowerCase();
+    const rawContactEmail = stripHeaderControlChars(
+      String(body.email || "")
+    ).toLowerCase();
 
     if (!subject || subject.length < 3 || subject.length > 140) {
       return errorResponse("Subject must be 3–140 characters.", 400);
@@ -213,8 +239,13 @@ export async function POST(request: NextRequest) {
       });
       const { data } = await supabase.auth.getUser(token);
       if (data?.user) {
+        if (isUserAccountBanned(data.user)) {
+          return errorResponse("This account has been suspended.", 403);
+        }
         userId = data.user.id;
-        userEmail = data.user.email?.toLowerCase() || rawContactEmail;
+        userEmail = stripHeaderControlChars(
+          data.user.email?.toLowerCase() || rawContactEmail
+        );
       }
     }
 
@@ -222,16 +253,17 @@ export async function POST(request: NextRequest) {
       return errorResponse("Please enter a valid email address.", 400);
     }
 
-    const rateKey =
-      userId ||
-      request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-      userEmail;
-    const now = Date.now();
-    const lastSent = RECENT_SUBMISSIONS.get(rateKey) || 0;
-    if (now - lastSent < 10_000) {
-      return errorResponse("Please wait a few seconds before sending another complaint.", 429);
+    const cooldown = checkMemoryRateLimit(
+      `complaint-cool:${userId || clientIp || userEmail}`,
+      1,
+      10_000
+    );
+    if (!cooldown.allowed) {
+      return errorResponse(
+        "Please wait a few seconds before sending another complaint.",
+        429
+      );
     }
-    RECENT_SUBMISSIONS.set(rateKey, now);
 
     const record: ComplaintRecord = {
       id: crypto.randomUUID().slice(0, 8),
@@ -266,6 +298,9 @@ export async function POST(request: NextRequest) {
       saved,
     });
   } catch (err) {
+    if (err instanceof RequestValidationError) {
+      return errorResponse(err.message, err.status);
+    }
     console.error("Complaint submission error:", err);
     return errorResponse("Failed to submit complaint.", 500);
   }

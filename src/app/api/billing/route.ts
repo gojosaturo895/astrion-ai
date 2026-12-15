@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { isUserVideoPro, VIDEO_MONTHLY_PRICE_USD } from "@/lib/billing";
+import {
+  checkMemoryRateLimit,
+  getTrustedAppOrigin,
+  isUserAccountBanned,
+  readJsonBodySafe,
+  RequestValidationError,
+} from "@/lib/security";
 
 function errorResponse(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
@@ -39,6 +46,13 @@ async function authenticateUser(request: NextRequest) {
     };
   }
 
+  if (isUserAccountBanned(authData.user)) {
+    return {
+      error: errorResponse("This account has been suspended.", 403),
+      user: null,
+    };
+  }
+
   return { error: null, user: authData.user };
 }
 
@@ -46,6 +60,11 @@ export async function GET(request: NextRequest) {
   try {
     const { error, user } = await authenticateUser(request);
     if (error || !user) return error!;
+
+    const rate = checkMemoryRateLimit(`billing-get:${user.id}`, 30, 60_000);
+    if (!rate.allowed) {
+      return errorResponse("Too many billing requests. Please wait.", 429);
+    }
 
     const status = isUserVideoPro(user);
     return NextResponse.json({
@@ -55,8 +74,7 @@ export async function GET(request: NextRequest) {
       priceMonthly: VIDEO_MONTHLY_PRICE_USD,
       stripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY),
       paymentUrl: process.env.NEXT_PUBLIC_VIDEO_PAYMENT_URL || "",
-      supportEmail:
-        (process.env.ADMIN_EMAILS || "").split(",")[0]?.trim() || "",
+      supportEmail: process.env.SUPPORT_EMAIL?.trim() || "",
     });
   } catch (err) {
     console.error("Billing status error:", err);
@@ -69,7 +87,12 @@ export async function POST(request: NextRequest) {
     const { error, user } = await authenticateUser(request);
     if (error || !user) return error!;
 
-    const body = await request.json().catch(() => ({}));
+    const rate = checkMemoryRateLimit(`billing-post:${user.id}`, 12, 60_000);
+    if (!rate.allowed) {
+      return errorResponse("Too many billing attempts. Please wait a minute.", 429);
+    }
+
+    const body = await readJsonBodySafe(request, 16 * 1024);
     const action = String(body.action || "checkout");
     const stripeKey = process.env.STRIPE_SECRET_KEY || "";
 
@@ -81,8 +104,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const origin =
-        request.headers.get("origin") || "https://www.astrion-ai.com";
+      const origin = getTrustedAppOrigin(request);
       const params = new URLSearchParams();
       params.set("mode", "subscription");
       params.set(
@@ -137,10 +159,8 @@ export async function POST(request: NextRequest) {
       };
 
       if (!stripeRes.ok || !stripeData.url) {
-        return errorResponse(
-          stripeData.error?.message || "Could not start $10/month checkout.",
-          502
-        );
+        console.error("Stripe checkout session error:", stripeData.error?.message);
+        return errorResponse("Could not start $10/month checkout.", 502);
       }
 
       return NextResponse.json({ url: stripeData.url });
@@ -148,8 +168,25 @@ export async function POST(request: NextRequest) {
 
     if (action === "verify") {
       const sessionId = String(body.sessionId || "").trim();
-      if (!sessionId || !stripeKey) {
+      if (!sessionId || !/^cs_[a-zA-Z0-9_]{8,128}$/.test(sessionId) || !stripeKey) {
         return errorResponse("Invalid checkout session.", 400);
+      }
+
+      const existingMeta = (user.app_metadata || {}) as Record<string, unknown>;
+      const redeemedSessions = Array.isArray(existingMeta.redeemed_stripe_sessions)
+        ? existingMeta.redeemed_stripe_sessions.filter(
+            (id): id is string => typeof id === "string"
+          )
+        : [];
+
+      if (redeemedSessions.includes(sessionId)) {
+        const currentPlan = isUserVideoPro(user);
+        return NextResponse.json({
+          success: true,
+          alreadyVerified: true,
+          isVideoPro: currentPlan.isPro,
+          expiresAt: currentPlan.expiresAt,
+        });
       }
 
       const stripeRes = await fetch(
@@ -158,17 +195,22 @@ export async function POST(request: NextRequest) {
         )}`,
         {
           headers: { Authorization: `Bearer ${stripeKey}` },
+          signal: AbortSignal.timeout(12_000),
         }
       );
       const session = (await stripeRes.json()) as {
+        status?: string;
+        mode?: string;
         payment_status?: string;
-        metadata?: { userId?: string };
+        metadata?: { userId?: string; plan?: string };
         customer?: string;
         subscription?: string;
       };
 
       if (
         !stripeRes.ok ||
+        session.status !== "complete" ||
+        session.mode !== "subscription" ||
         session.payment_status !== "paid" ||
         session.metadata?.userId !== user.id
       ) {
@@ -189,15 +231,18 @@ export async function POST(request: NextRequest) {
         Date.now() + 32 * 24 * 60 * 60 * 1000
       ).toISOString();
 
+      const nextRedeemed = [...redeemedSessions.slice(-19), sessionId];
+
       const { error: updErr } = await supabaseAdmin.auth.admin.updateUserById(
         user.id,
         {
           app_metadata: {
-            ...(user.app_metadata || {}),
+            ...existingMeta,
             video_plan: "pro",
             video_plan_expires_at: expiresAt,
             stripe_customer_id: session.customer || null,
             stripe_subscription_id: session.subscription || null,
+            redeemed_stripe_sessions: nextRedeemed,
           },
         }
       );
@@ -216,6 +261,9 @@ export async function POST(request: NextRequest) {
 
     return errorResponse("Unsupported billing action.", 400);
   } catch (err) {
+    if (err instanceof RequestValidationError) {
+      return errorResponse(err.message, err.status);
+    }
     console.error("Billing POST error:", err);
     return errorResponse("Billing request failed.", 500);
   }

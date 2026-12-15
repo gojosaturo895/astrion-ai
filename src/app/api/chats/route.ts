@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import {
+  checkMemoryRateLimit,
+  isUserAccountBanned,
+  isValidUuid,
+} from "@/lib/security";
 
 export const maxDuration = 60;
 
@@ -34,6 +39,10 @@ async function getAuthedClient(request: NextRequest) {
     return { error: errorResponse("Invalid or expired session.", 401), supabase: null, user: null };
   }
 
+  if (isUserAccountBanned(authData.user)) {
+    return { error: errorResponse("This account has been suspended.", 403), supabase: null, user: null };
+  }
+
   return { error: null, supabase, user: authData.user };
 }
 
@@ -42,9 +51,14 @@ export async function GET(request: NextRequest) {
     const { error, supabase, user } = await getAuthedClient(request);
     if (error || !supabase || !user) return error!;
 
+    const rate = checkMemoryRateLimit(`chats-get:${user.id}`, 60, 60_000);
+    if (!rate.allowed) {
+      return errorResponse("Too many requests. Please slow down.", 429);
+    }
+
     const chatId = request.nextUrl.searchParams.get("id")?.trim() || "";
     if (chatId) {
-      if (!/^[0-9a-f-]{36}$/i.test(chatId)) {
+      if (!isValidUuid(chatId)) {
         return errorResponse("Invalid conversation ID.", 400);
       }
 
@@ -95,8 +109,13 @@ export async function DELETE(request: NextRequest) {
     const { error, supabase, user } = await getAuthedClient(request);
     if (error || !supabase || !user) return error!;
 
+    const rate = checkMemoryRateLimit(`chats-del:${user.id}`, 30, 60_000);
+    if (!rate.allowed) {
+      return errorResponse("Too many delete requests. Please wait.", 429);
+    }
+
     const chatId = request.nextUrl.searchParams.get("id")?.trim() || "";
-    if (!chatId || !/^[0-9a-f-]{36}$/i.test(chatId)) {
+    if (!isValidUuid(chatId)) {
       return errorResponse("Invalid conversation ID.", 400);
     }
 
@@ -108,7 +127,7 @@ export async function DELETE(request: NextRequest) {
 
     if (delErr) {
       console.error("Delete conversation error:", delErr);
-      return errorResponse(delErr.message || "Could not delete conversation.", 500);
+      return errorResponse("Could not delete conversation.", 500);
     }
 
     return NextResponse.json({ success: true });

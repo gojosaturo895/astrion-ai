@@ -7,6 +7,21 @@ import {
   generateFlowchartImageDataUrl,
   isFlowchartOrMindmapPrompt,
 } from "@/lib/flowchart-svg";
+import {
+  isUserAccountBanned,
+  isValidUuid,
+  readJsonBodySafe,
+  RequestValidationError,
+  safeFetchRemoteBytes,
+} from "@/lib/security";
+
+const ALLOWED_REMOTE_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+]);
 
 export const maxDuration = 90;
 
@@ -300,16 +315,17 @@ async function generateWithZImageTurbo(
       throw new Error("Z-Image-Turbo did not return an image URL.");
     }
 
-    const imgRes = await fetch(fileUrl, {
-      headers: authHeaders,
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!imgRes.ok) {
-      throw new Error(`Could not download Z-Image-Turbo image (${imgRes.status}).`);
-    }
+    const { buffer: imgBuffer, contentType: fetchedType } =
+      await safeFetchRemoteBytes(fileUrl, {
+        maxBytes: 15 * 1024 * 1024,
+        timeoutMs: 20_000,
+        allowedHostSuffixes: [".hf.space", ".huggingface.co"],
+        authHostSuffixes: [".hf.space", ".huggingface.co"],
+        headers: authHeaders,
+      });
 
-    const mimeType = imgRes.headers.get("content-type") || "image/png";
-    const base64 = Buffer.from(await imgRes.arrayBuffer()).toString("base64");
+    const mimeType = fetchedType.startsWith("image/") ? fetchedType : "image/png";
+    const base64 = imgBuffer.toString("base64");
     return {
       image: `data:${mimeType};base64,${base64}`,
       caption: `Generated image for: ${prompt}`,
@@ -372,14 +388,17 @@ async function generateWithFluxSchnellSpace(
         const fileUrl = sseText.match(/"url":\s*"([^"]+)"/)?.[1];
         if (!fileUrl) continue;
 
-        const imgRes = await fetch(fileUrl, {
-          headers: authHeaders,
-          signal: AbortSignal.timeout(20_000),
-        });
-        if (!imgRes.ok) continue;
+        const { buffer: imgBuffer, contentType: fetchedType } =
+          await safeFetchRemoteBytes(fileUrl, {
+            maxBytes: 15 * 1024 * 1024,
+            timeoutMs: 20_000,
+            allowedHostSuffixes: [".hf.space", ".huggingface.co"],
+            authHostSuffixes: [".hf.space", ".huggingface.co"],
+            headers: authHeaders,
+          });
 
-        const mimeType = imgRes.headers.get("content-type") || "image/webp";
-        const base64 = Buffer.from(await imgRes.arrayBuffer()).toString("base64");
+        const mimeType = fetchedType.startsWith("image/") ? fetchedType : "image/webp";
+        const base64 = imgBuffer.toString("base64");
         return {
           image: `data:${mimeType};base64,${base64}`,
           caption: `Generated image for: ${prompt}`,
@@ -430,10 +449,15 @@ async function generateWithHuggingFace(
     };
     const imageUrl = data.images?.[0]?.url;
     if (!imageUrl) throw new Error("Hugging Face returned no image URL.");
-    const imgRes = await fetch(imageUrl);
-    if (!imgRes.ok) throw new Error("Could not download Hugging Face image.");
-    const imgType = imgRes.headers.get("content-type") || "image/jpeg";
-    const base64 = Buffer.from(await imgRes.arrayBuffer()).toString("base64");
+    const { buffer: imgBuffer, contentType: fetchedType } =
+      await safeFetchRemoteBytes(imageUrl, {
+        maxBytes: 15 * 1024 * 1024,
+        timeoutMs: 20_000,
+        allowedHostSuffixes: [".huggingface.co", ".hf.space"],
+        authHostSuffixes: [".huggingface.co", ".hf.space"],
+      });
+    const imgType = fetchedType.startsWith("image/") ? fetchedType : "image/jpeg";
+    const base64 = imgBuffer.toString("base64");
     return {
       image: `data:${imgType};base64,${base64}`,
       caption: `Generated image for: ${prompt}`,
@@ -580,35 +604,6 @@ async function generateWithPollinations(
   };
 }
 
-function isBlockedHost(hostname: string): boolean {
-  const host = hostname.trim().toLowerCase();
-  if (
-    !host ||
-    host === "localhost" ||
-    host.endsWith(".local") ||
-    host.endsWith(".internal") ||
-    host === "::1" ||
-    host === "[::1]"
-  ) {
-    return true;
-  }
-  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4) {
-    const [, a, b] = ipv4.map(Number);
-    if (
-      a === 10 ||
-      a === 127 ||
-      a === 0 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168)
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
 async function resolveImageInput(input: string): Promise<ResolvedImage> {
   const trimmed = input.trim();
   const dataMatch = trimmed.match(
@@ -620,7 +615,10 @@ async function resolveImageInput(input: string): Promise<ResolvedImage> {
     const base64 = dataMatch[2];
     const buffer = Buffer.from(base64, "base64");
     if (buffer.length === 0 || buffer.length > 10 * 1024 * 1024) {
-      throw new Error("Image must be non-empty and under 10 MB.");
+      throw new RequestValidationError(
+        "Image must be non-empty and under 10 MB.",
+        400
+      );
     }
     return {
       buffer,
@@ -631,42 +629,29 @@ async function resolveImageInput(input: string): Promise<ResolvedImage> {
     };
   }
 
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(trimmed);
-  } catch {
-    throw new Error("Invalid source image format.");
-  }
-
-  if (parsedUrl.protocol !== "https:" || isBlockedHost(parsedUrl.hostname)) {
-    throw new Error("Source image URL must be a public HTTPS image.");
-  }
-
-  const res = await fetch(parsedUrl.toString(), {
-    redirect: "error",
-    signal: AbortSignal.timeout(15_000),
+  const { buffer, contentType, finalUrl } = await safeFetchRemoteBytes(trimmed, {
+    maxBytes: 10 * 1024 * 1024,
+    timeoutMs: 15_000,
   });
-  if (!res.ok) {
-    throw new Error(`Could not fetch source image (HTTP ${res.status}).`);
+
+  if (!ALLOWED_REMOTE_IMAGE_MIMES.has(contentType)) {
+    throw new RequestValidationError(
+      "Source URL must be a PNG, JPEG, WebP, or GIF image.",
+      400
+    );
   }
-  const rawMime = (res.headers.get("content-type") || "image/png")
-    .split(";")[0]
-    .trim()
-    .toLowerCase();
-  if (!rawMime.startsWith("image/")) {
-    throw new Error("Source URL did not return an image.");
-  }
-  const buffer = Buffer.from(await res.arrayBuffer());
+  const normalizedMime =
+    contentType === "image/jpg" ? "image/jpeg" : contentType;
   if (buffer.length === 0 || buffer.length > 10 * 1024 * 1024) {
-    throw new Error("Source image must be under 10 MB.");
+    throw new RequestValidationError("Source image must be under 10 MB.", 400);
   }
   const base64 = buffer.toString("base64");
   return {
     buffer,
     base64,
-    mimeType: rawMime,
-    dataUrl: `data:${rawMime};base64,${base64}`,
-    publicUrl: parsedUrl.toString(),
+    mimeType: normalizedMime,
+    dataUrl: `data:${normalizedMime};base64,${base64}`,
+    publicUrl: finalUrl,
   };
 }
 
@@ -950,15 +935,16 @@ async function runGradioImageEditSpace(
     throw new Error(`${space.name} did not return output image URL.`);
   }
 
-  const imgRes = await fetch(fileUrl, {
-    headers: authHeaders,
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!imgRes.ok) {
-    throw new Error(`${space.name} download returned HTTP ${imgRes.status}`);
-  }
-  const mimeType = imgRes.headers.get("content-type") || "image/png";
-  const base64 = Buffer.from(await imgRes.arrayBuffer()).toString("base64");
+  const { buffer: imgBuffer, contentType: fetchedType } =
+    await safeFetchRemoteBytes(fileUrl, {
+      maxBytes: 15 * 1024 * 1024,
+      timeoutMs: 20_000,
+      allowedHostSuffixes: [".hf.space", ".huggingface.co"],
+      authHostSuffixes: [".hf.space", ".huggingface.co"],
+      headers: authHeaders,
+    });
+  const mimeType = fetchedType.startsWith("image/") ? fetchedType : "image/png";
+  const base64 = imgBuffer.toString("base64");
   return {
     image: `data:${mimeType};base64,${base64}`,
     caption: `Edited image for: ${editPrompt}`,
@@ -1034,7 +1020,7 @@ export async function POST(request: NextRequest) {
       return errorResponse("Database configuration is missing.", 500);
     }
 
-    const body = await request.json();
+    const body = await readJsonBodySafe(request, 12 * 1024 * 1024);
     const rawSourceImage =
       typeof body.sourceImage === "string" ? body.sourceImage.trim() : "";
     const rawMaskImage =
@@ -1058,7 +1044,7 @@ export async function POST(request: NextRequest) {
       return errorResponse("Image prompt must be 1–2000 characters.", 400);
     }
 
-    if (chatId && !/^[0-9a-f-]{36}$/i.test(chatId)) {
+    if (chatId && !isValidUuid(chatId)) {
       return errorResponse("Invalid conversation ID.", 400);
     }
 
@@ -1071,6 +1057,9 @@ export async function POST(request: NextRequest) {
       await supabase.auth.getUser(token);
     if (authError || !authData.user) {
       return errorResponse("Invalid or expired session.", 401);
+    }
+    if (isUserAccountBanned(authData.user)) {
+      return errorResponse("This account has been suspended.", 403);
     }
 
     const quotaPromise = supabase.rpc("consume_ai_request");
@@ -1398,6 +1387,9 @@ export async function POST(request: NextRequest) {
       provider: generated.provider,
     });
   } catch (error: unknown) {
+    if (error instanceof RequestValidationError) {
+      return errorResponse(error.message, error.status);
+    }
     console.error("ASTRION image generation error:", error);
     const status =
       typeof error === "object" &&

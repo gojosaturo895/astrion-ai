@@ -1,6 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { GoogleGenAI } from "@google/genai";
+import { persistDataUrlToStorage } from "@/lib/media-storage";
+import {
+  escapePromptDelimiters,
+  isUserAccountBanned,
+  isValidUuid,
+  readJsonBodySafe,
+  RequestValidationError,
+} from "@/lib/security";
 
 export const maxDuration = 60;
 
@@ -196,7 +204,7 @@ export async function POST(request: NextRequest) {
       return errorResponse("Database configuration is missing.", 500);
     }
 
-    const body = await request.json();
+    const body = await readJsonBodySafe(request, 6 * 1024 * 1024);
     const rawMessage = String(body.message || "").trim();
     const imageData = typeof body.imageData === "string" ? body.imageData : "";
     const fileText = typeof body.fileText === "string" ? body.fileText.slice(0, 20000) : "";
@@ -216,17 +224,19 @@ export async function POST(request: NextRequest) {
       return errorResponse("Unsupported image format.", 400);
     }
 
-    if (chatId && !/^[0-9a-f-]{36}$/i.test(chatId)) {
+    if (chatId && !isValidUuid(chatId)) {
       return errorResponse("Invalid conversation ID.", 400);
     }
 
+    const safeFileName = escapePromptDelimiters(fileName || "notes.txt").slice(0, 120);
+    const safeFileText = escapePromptDelimiters(fileText);
     const baseMessage =
       rawMessage ||
       (fileText
-        ? `Analyze the attached file (${fileName || "document"}) and summarize or help with its contents.`
+        ? `Analyze the attached file (${safeFileName}) and summarize or help with its contents.`
         : "Analyze this image and explain what is shown clearly.");
     const message = fileText
-      ? `${baseMessage}\n\n[Attached File: ${fileName || "notes.txt"}]\n\`\`\`\n${fileText}\n\`\`\``
+      ? `${baseMessage}\n\n[Attached File: ${safeFileName}]\n\`\`\`\n${safeFileText}\n\`\`\``
       : baseMessage;
     const displayUserContent = fileText
       ? `📄 ${fileName || "file"} — ${baseMessage}`
@@ -242,6 +252,9 @@ export async function POST(request: NextRequest) {
       await supabase.auth.getUser(token);
     if (authError || !authData.user) {
       return errorResponse("Invalid or expired session.", 401);
+    }
+    if (isUserAccountBanned(authData.user)) {
+      return errorResponse("This account has been suspended.", 403);
     }
 
     // Run rate limit check and conversation fetch in parallel to reduce latency.
@@ -412,12 +425,16 @@ export async function POST(request: NextRequest) {
             return;
           }
 
+          const storedImage = imageData
+            ? await persistDataUrlToStorage(imageData, userId, "images")
+            : "";
+
           const newHistory: Message[] = [
             ...history,
             {
               role: "user",
               content: displayUserContent,
-              ...(imageData ? { image: imageData } : {}),
+              ...(storedImage ? { image: storedImage } : {}),
             },
             { role: "assistant", content: finalAnswer },
           ];
@@ -501,6 +518,9 @@ export async function POST(request: NextRequest) {
       },
     });
   } catch (error) {
+    if (error instanceof RequestValidationError) {
+      return errorResponse(error.message, error.status);
+    }
     console.error("ASTRION AI error:", error);
     return errorResponse(
       "AI service is temporarily unavailable. Please try again.",

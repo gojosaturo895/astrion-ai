@@ -17,6 +17,7 @@ import {
   mergeVideoClipsWithAudio,
   renderMotionVideoFromKeyframes,
 } from "@/lib/motion-video";
+import { isSafeCheckoutUrl, sanitizeClientUrl } from "@/lib/url-safety";
 
 type McqQuestion = {
   question: string;
@@ -713,15 +714,15 @@ function GeneratedImageCard({
   return (
     <div className="generated-image-wrap">
       <img
-        src={src}
+        src={sanitizeClientUrl(src, { allowSvgDataUrl: true })}
         alt={alt}
         className="generated-image clickable-image"
-        onClick={() => onZoom(src)}
+        onClick={() => onZoom(sanitizeClientUrl(src, { allowSvgDataUrl: true }))}
         onError={() => setFailed(true)}
       />
       <div className="image-card-actions">
         <a
-          href={src}
+          href={sanitizeClientUrl(src, { allowSvgDataUrl: true })}
           download={`astrion-image-${index + 1}.${src.includes(".svg") || src.startsWith("data:image/svg+xml") ? "svg" : "png"}`}
           target="_blank"
           rel="noopener noreferrer"
@@ -1036,7 +1037,7 @@ function GeneratedVideoCard({
         )}
         {activeClip && (
           <a
-            href={activeClip.url}
+            href={sanitizeClientUrl(activeClip.url, { allowBlob: true })}
             download={`astrion-video-${index + 1}${mergedClips.length > 1 ? `-part${safeIdx + 1}` : ""}.${activeClip.url.startsWith("blob:") ? "webm" : "mp4"}`}
             target="_blank"
             rel="noopener noreferrer"
@@ -1751,6 +1752,9 @@ export default function Home() {
       const data = (await res.json()) as { url?: string; error?: string };
       if (!res.ok || !data.url) {
         throw new Error(data.error || "Could not start checkout.");
+      }
+      if (!isSafeCheckoutUrl(data.url)) {
+        throw new Error("Blocked untrusted checkout redirect URL.");
       }
       window.location.assign(data.url);
     } catch (err: unknown) {
@@ -3024,9 +3028,9 @@ export default function Home() {
                     ? "Opening Checkout..."
                     : "Upgrade to Video Pro — $10/month"}
                 </button>
-              ) : paymentUrl ? (
+              ) : paymentUrl && isSafeCheckoutUrl(paymentUrl) ? (
                 <a
-                  href={paymentUrl}
+                  href={sanitizeClientUrl(paymentUrl)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="primary-button pro-link-btn"
@@ -3070,22 +3074,27 @@ export default function Home() {
           aria-modal="true"
         >
           <div className="lightbox-content" onClick={(e) => e.stopPropagation()}>
-            <img src={lightboxUrl} alt="Full preview" />
+            <img
+              src={sanitizeClientUrl(lightboxUrl, { allowSvgDataUrl: true })}
+              alt="Full preview"
+            />
             <div className="lightbox-actions">
               <button
                 type="button"
                 className="download-image-btn"
                 disabled={loading}
                 onClick={() => {
-                  const target = lightboxUrl;
+                  const target = sanitizeClientUrl(lightboxUrl, {
+                    allowSvgDataUrl: true,
+                  });
                   setLightboxUrl(null);
-                  setEditorImageUrl(target);
+                  if (target !== "#") setEditorImageUrl(target);
                 }}
               >
                 🪄 Edit Image
               </button>
               <a
-                href={lightboxUrl}
+                href={sanitizeClientUrl(lightboxUrl, { allowSvgDataUrl: true })}
                 download="astrion-image.png"
                 target="_blank"
                 rel="noopener noreferrer"

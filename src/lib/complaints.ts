@@ -111,7 +111,10 @@ export async function updateComplaintRecordStatus(
 
   const { data: files, error } = await admin.storage
     .from(COMPLAINTS_BUCKET)
-    .list("records", { limit: 100 });
+    .list("records", {
+      limit: 500,
+      sortBy: { column: "name", order: "desc" },
+    });
   if (error || !files) return false;
 
   const match = files.find((f) => f.name.endsWith(`-${complaintId}.json`));

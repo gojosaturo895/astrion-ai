@@ -15,16 +15,30 @@ function getAdminClient() {
 
 function extForMime(mimeType: string, fallback: string) {
   const lower = mimeType.toLowerCase();
-  if (lower.includes("svg")) return "svg";
   if (lower.includes("png")) return "png";
   if (lower.includes("webp")) return "webp";
   if (lower.includes("jpeg") || lower.includes("jpg")) return "jpg";
+  if (lower.includes("gif")) return "gif";
   if (lower.includes("mp4")) return "mp4";
   if (lower.includes("webm")) return "webm";
   if (lower.includes("wav")) return "wav";
   if (lower.includes("mpeg") || lower.includes("mp3")) return "mp3";
   return fallback;
 }
+
+const ALLOWED_STORAGE_MIME_PREFIXES = [
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+  "video/mp4",
+  "video/webm",
+  "audio/wav",
+  "audio/mpeg",
+  "audio/mp3",
+  "audio/webm",
+];
 
 /**
  * Uploads a data URL or binary Buffer to the public `astrion-media` Supabase Storage
@@ -46,10 +60,22 @@ export async function persistDataUrlToStorage(
   const match = dataUrlOrUrl.match(/^data:([^,;]+)(?:;[^,]+)*;base64,(.+)$/);
   if (!match) return dataUrlOrUrl;
 
-  const mimeType = match[1].trim();
+  const mimeType = match[1].trim().toLowerCase();
+  // Never host SVG or HTML files in public storage (prevents Stored SVG XSS).
+  if (
+    mimeType.includes("svg") ||
+    !ALLOWED_STORAGE_MIME_PREFIXES.some((prefix) => mimeType === prefix)
+  ) {
+    throw new Error("Unsupported media MIME type for storage upload.");
+  }
   const base64Body = match[2];
+  if (base64Body.length > 35_000_000) {
+    throw new Error("Media file exceeds upload limit.");
+  }
   const buffer = Buffer.from(base64Body, "base64");
-  if (buffer.length === 0) return dataUrlOrUrl;
+  if (buffer.length === 0 || buffer.length > 25 * 1024 * 1024) {
+    return dataUrlOrUrl;
+  }
 
   try {
     if (!bucketChecked) {

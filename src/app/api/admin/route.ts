@@ -5,6 +5,13 @@ import {
   listComplaintRecords,
   updateComplaintRecordStatus,
 } from "@/lib/complaints";
+import {
+  checkMemoryRateLimit,
+  isUserAccountBanned,
+  isValidUuid,
+  readJsonBodySafe,
+  RequestValidationError,
+} from "@/lib/security";
 
 export const maxDuration = 60;
 
@@ -79,12 +86,17 @@ async function requireAdmin(request: NextRequest) {
   }
 
   const adminEmail = authData.user.email?.toLowerCase() || "";
-  if (!adminEmail || !allowedAdmins.includes(adminEmail)) {
+  const isConfirmedAdmin = Boolean(
+    authData.user.email_confirmed_at || authData.user.confirmed_at
+  );
+  if (
+    !adminEmail ||
+    !isConfirmedAdmin ||
+    isUserAccountBanned(authData.user) ||
+    !allowedAdmins.includes(adminEmail)
+  ) {
     return {
-      error: errorResponse(
-        `Access denied for ${authData.user.email || "this account"}.`,
-        403
-      ),
+      error: errorResponse("Access denied.", 403),
     };
   }
 
@@ -108,11 +120,16 @@ export async function GET(request: NextRequest) {
   try {
     const auth = await requireAdmin(request);
     if (auth.error || !auth.supabaseAdmin) return auth.error!;
-    const { supabaseAdmin } = auth;
+    const { adminEmail, supabaseAdmin } = auth;
+
+    const rate = checkMemoryRateLimit(`admin-get:${adminEmail}`, 60, 60_000);
+    if (!rate.allowed) {
+      return errorResponse("Too many admin requests. Please slow down.", 429);
+    }
 
     const chatId = request.nextUrl.searchParams.get("chatId")?.trim() || "";
     if (chatId) {
-      if (!/^[0-9a-f-]{36}$/i.test(chatId)) {
+      if (!isValidUuid(chatId)) {
         return errorResponse("Invalid conversation ID.", 400);
       }
 
@@ -304,7 +321,12 @@ export async function POST(request: NextRequest) {
     if (auth.error || !auth.supabaseAdmin) return auth.error!;
     const { adminEmail, supabaseAdmin } = auth;
 
-    const body = await request.json();
+    const rate = checkMemoryRateLimit(`admin-post:${adminEmail}`, 40, 60_000);
+    if (!rate.allowed) {
+      return errorResponse("Too many admin actions. Please slow down.", 429);
+    }
+
+    const body = await readJsonBodySafe(request, 32 * 1024);
     const rawAction = typeof body.action === "string" ? body.action.trim() : "";
 
     if (
@@ -331,10 +353,19 @@ export async function POST(request: NextRequest) {
     const targetUserId = String(body.userId || "").trim();
     const action =
       rawAction || (body.enablePro ? "make_pro" : "revoke_pro");
-    const lifetime = Boolean(body.lifetime) || Number(body.days) === 0;
-    const days = lifetime ? 0 : Math.min(3650, Math.max(1, Number(body.days) || 30));
+    const lifetime =
+      body.lifetime === true || body.days === 0 || body.days === "0";
+    const parsedDays =
+      typeof body.days === "number"
+        ? body.days
+        : typeof body.days === "string" && body.days.trim() !== ""
+          ? Number(body.days)
+          : 30;
+    const days = lifetime
+      ? 0
+      : Math.min(3650, Math.max(1, Number.isFinite(parsedDays) ? Math.round(parsedDays) : 30));
 
-    if (!/^[0-9a-f-]{36}$/i.test(targetUserId)) {
+    if (!isValidUuid(targetUserId)) {
       return errorResponse("Invalid user ID.", 400);
     }
 
@@ -355,7 +386,12 @@ export async function POST(request: NextRequest) {
     const shouldEnablePro = action === "make_pro" || action === "approve_and_pro";
     const shouldRevokePro = action === "revoke_pro";
 
-    const nextMeta: Record<string, unknown> = { ...currentMeta };
+    const nextMeta: Record<string, unknown> = {
+      ...currentMeta,
+      last_admin_action: action,
+      last_admin_actor: adminEmail,
+      last_admin_at: new Date().toISOString(),
+    };
     const nowIso = new Date().toISOString();
 
     if (shouldApprove) {
@@ -424,6 +460,9 @@ export async function POST(request: NextRequest) {
       expiresAt: planAfter.expiresAt,
     });
   } catch (error) {
+    if (error instanceof RequestValidationError) {
+      return errorResponse(error.message, error.status);
+    }
     console.error("Admin user update error:", error);
     return errorResponse("Failed to update user record.", 500);
   }

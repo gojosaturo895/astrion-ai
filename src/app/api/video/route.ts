@@ -4,6 +4,31 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { isUserVideoPro, VIDEO_MONTHLY_PRICE_USD } from "@/lib/billing";
 import { buildCharacterContextBlock } from "@/lib/character-lore";
 import { persistDataUrlToStorage } from "@/lib/media-storage";
+import {
+  checkMemoryRateLimit,
+  isAuthorizedHfHost,
+  isUserAccountBanned,
+  isValidUuid,
+  readJsonBodySafe,
+  readResponseBytesLimited,
+  RequestValidationError,
+  safeFetchRemoteBytes,
+} from "@/lib/security";
+
+const ALLOWED_VIDEO_REMOTE_HOSTS = [
+  ".hf.space",
+  ".huggingface.co",
+  ".pollinations.ai",
+  ".supabase.co",
+];
+
+const ALLOWED_KEYFRAME_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+]);
 
 // Allow long GPU video synthesis (Keyframe + Wan 2.2 I2V + Gemini TTS) on Vercel.
 export const maxDuration = 300;
@@ -666,19 +691,26 @@ async function resolveImageBytes(
   }
 
   if (keyframeUrl && keyframeUrl.startsWith("https://")) {
-    const res = await fetch(keyframeUrl, {
-      headers:
-        hfToken && keyframeUrl.includes(".hf.space")
-          ? { Authorization: `Bearer ${hfToken}` }
-          : undefined,
-      signal: AbortSignal.timeout(18_000),
+    const safeHeaders =
+      hfToken && isAuthorizedHfHost(keyframeUrl)
+        ? { Authorization: `Bearer ${hfToken}` }
+        : undefined;
+    const { buffer, contentType } = await safeFetchRemoteBytes(keyframeUrl, {
+      maxBytes: 10 * 1024 * 1024,
+      timeoutMs: 18_000,
+      headers: safeHeaders,
+      authHostSuffixes: [".hf.space", ".huggingface.co"],
     });
-    if (res.ok) {
-      return {
-        buffer: Buffer.from(await res.arrayBuffer()),
-        mimeType: res.headers.get("content-type") || "image/png",
-      };
+    if (!ALLOWED_KEYFRAME_IMAGE_MIMES.has(contentType)) {
+      throw new RequestValidationError(
+        "Keyframe URL must return a PNG, JPEG, WebP, or GIF image.",
+        400
+      );
     }
+    return {
+      buffer,
+      mimeType: contentType === "image/jpg" ? "image/jpeg" : contentType,
+    };
   }
   return null;
 }
@@ -688,15 +720,17 @@ async function fetchVideoAsResult(
   provider: string,
   headers?: Record<string, string>
 ): Promise<{ video: string; provider: string }> {
-  const res = await fetch(videoUrl, {
-    headers,
-    signal: AbortSignal.timeout(25_000),
-  });
-  if (!res.ok) {
-    throw new Error(`Could not download generated video (${res.status}).`);
-  }
+  const { buffer, contentType, finalUrl } = await safeFetchRemoteBytes(
+    videoUrl,
+    {
+      maxBytes: 25 * 1024 * 1024,
+      timeoutMs: 25_000,
+      allowedHostSuffixes: ALLOWED_VIDEO_REMOTE_HOSTS,
+      authHostSuffixes: [".hf.space", ".huggingface.co", ".pollinations.ai"],
+      headers,
+    }
+  );
 
-  const contentType = res.headers.get("content-type") || "video/mp4";
   if (
     !contentType.startsWith("video/") &&
     !contentType.includes("octet-stream")
@@ -704,7 +738,6 @@ async function fetchVideoAsResult(
     throw new Error(`Unexpected video content-type: ${contentType}`);
   }
 
-  const buffer = Buffer.from(await res.arrayBuffer());
   if (buffer.length > 0 && buffer.length <= 20_000_000) {
     const mime = contentType.startsWith("video/") ? contentType : "video/mp4";
     return {
@@ -713,7 +746,7 @@ async function fetchVideoAsResult(
     };
   }
 
-  return { video: videoUrl, provider };
+  return { video: finalUrl, provider };
 }
 
 async function uploadGradioImage(
@@ -888,9 +921,12 @@ async function generateAndPersistKeyframe(
           }
         );
         if (!res.ok) continue;
-        const ct = res.headers.get("content-type") || "image/jpeg";
-        if (!ct.startsWith("image/")) continue;
-        const buf = Buffer.from(await res.arrayBuffer());
+        const ct = (res.headers.get("content-type") || "image/jpeg")
+          .split(";")[0]
+          .trim()
+          .toLowerCase();
+        if (!ALLOWED_KEYFRAME_IMAGE_MIMES.has(ct)) continue;
+        const buf = await readResponseBytesLimited(res, 12 * 1024 * 1024);
         if (buf.length < 15_000) continue;
         const dataUrl = `data:${ct};base64,${buf.toString("base64")}`;
         return await persistDataUrlToStorage(dataUrl, userId, "images");
@@ -902,7 +938,7 @@ async function generateAndPersistKeyframe(
 
   const rawUrl = await generateKeyframeUrl(kfPrompt, aspectRatio, hfToken);
   if (!rawUrl) return null;
-  if (!rawUrl.includes(".hf.space")) return rawUrl;
+  if (!isAuthorizedHfHost(rawUrl)) return null;
   try {
     const kfImg = await resolveImageBytes(rawUrl, "", hfToken);
     if (kfImg && kfImg.buffer.length > 0) {
@@ -1121,7 +1157,7 @@ export async function POST(request: NextRequest) {
       return errorResponse("Database configuration is missing.", 500);
     }
 
-    const body = await request.json();
+    const body = await readJsonBodySafe(request, 6 * 1024 * 1024);
     const rawPrompt = String(body.prompt || "")
       .replace(/^(?:\[Video(?:\s*·\s*\d+s)?\]\s*)+/gi, "")
       .trim();
@@ -1143,13 +1179,13 @@ export async function POST(request: NextRequest) {
       ? Math.max(0, Math.min(3, Number(body.sceneIndex)))
       : 0;
     const clipPromptOverride =
-      typeof body.clipPrompt === "string" ? body.clipPrompt.trim() : "";
+      typeof body.clipPrompt === "string" ? body.clipPrompt.trim().slice(0, 1500) : "";
     const keyframePromptOverride =
       typeof body.keyframePrompt === "string"
-        ? body.keyframePrompt.trim()
+        ? body.keyframePrompt.trim().slice(0, 1500)
         : "";
     const sceneLabelOverride =
-      typeof body.sceneLabel === "string" ? body.sceneLabel.trim() : "";
+      typeof body.sceneLabel === "string" ? body.sceneLabel.trim().slice(0, 120) : "";
 
     const requestedRatio: VideoRatio =
       body.aspectRatio === "9:16" ||
@@ -1175,8 +1211,12 @@ export async function POST(request: NextRequest) {
     );
 
     if (
-      stage !== "render" &&
-      (!rawPrompt && !imageData && !clipPromptOverride) ||
+      (stage !== "render" && !rawPrompt && !imageData && !clipPromptOverride) ||
+      (stage === "render" &&
+        !rawPrompt &&
+        !clipPromptOverride &&
+        !imageData &&
+        !keyframeUrlInput) ||
       rawPrompt.length > 2000
     ) {
       return errorResponse("Video prompt must be 1–2000 characters.", 400);
@@ -1191,7 +1231,7 @@ export async function POST(request: NextRequest) {
       return errorResponse("Unsupported image format.", 400);
     }
 
-    if (chatId && !/^[0-9a-f-]{36}$/i.test(chatId)) {
+    if (chatId && !isValidUuid(chatId)) {
       return errorResponse("Invalid conversation ID.", 400);
     }
 
@@ -1209,6 +1249,9 @@ export async function POST(request: NextRequest) {
     if (authError || !authData.user) {
       return errorResponse("Invalid or expired session.", 401);
     }
+    if (isUserAccountBanned(authData.user)) {
+      return errorResponse("This account has been suspended.", 403);
+    }
 
     const { isPro } = isUserVideoPro(authData.user);
     if (!isPro) {
@@ -1222,7 +1265,21 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Consume rate-limit once per video job (prepare/full), not on scene chunks.
+    if (stage === "render") {
+      const renderBurst = checkMemoryRateLimit(
+        `video-render:${authData.user.id}`,
+        12,
+        60_000
+      );
+      if (!renderBurst.allowed) {
+        return errorResponse(
+          "Too many scene render requests. Please wait a few seconds.",
+          429
+        );
+      }
+    }
+
+    // Consume rate-limit once per video job (prepare/full); render chunks are rate-limited above.
     const shouldConsumeQuota = stage !== "render";
     const [
       { data: allowed, error: quotaError },
@@ -1613,6 +1670,9 @@ export async function POST(request: NextRequest) {
       provider: generated?.provider || "director-only",
     });
   } catch (error) {
+    if (error instanceof RequestValidationError) {
+      return errorResponse(error.message, error.status);
+    }
     console.error("ASTRION video generation error:", error);
     return errorResponse(
       "AI video generation is temporarily unavailable. Please try again.",

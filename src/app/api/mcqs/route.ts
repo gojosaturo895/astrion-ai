@@ -1,6 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { GoogleGenAI, Type } from "@google/genai";
+import { persistDataUrlToStorage } from "@/lib/media-storage";
+import {
+  escapePromptDelimiters,
+  isUserAccountBanned,
+  isValidUuid,
+  readJsonBodySafe,
+  RequestValidationError,
+} from "@/lib/security";
 
 type McqQuestion = {
   question: string;
@@ -70,7 +78,7 @@ export async function POST(request: NextRequest) {
       return errorResponse("Database configuration is missing.", 500);
     }
 
-    const body = await request.json();
+    const body = await readJsonBodySafe(request, 6 * 1024 * 1024);
     const topic = String(body.topic || "").trim();
     const chatId = body.chatId ? String(body.chatId) : null;
     const imageData = typeof body.imageData === "string" ? body.imageData : "";
@@ -90,7 +98,7 @@ export async function POST(request: NextRequest) {
       return errorResponse("Unsupported image format.", 400);
     }
 
-    if (chatId && !/^[0-9a-f-]{36}$/i.test(chatId)) {
+    if (chatId && !isValidUuid(chatId)) {
       return errorResponse("Invalid conversation ID.", 400);
     }
 
@@ -103,6 +111,9 @@ export async function POST(request: NextRequest) {
       await supabase.auth.getUser(token);
     if (authError || !authData.user) {
       return errorResponse("Invalid or expired session.", 401);
+    }
+    if (isUserAccountBanned(authData.user)) {
+      return errorResponse("This account has been suspended.", 403);
     }
 
     const quotaPromise = supabase.rpc("consume_ai_request");
@@ -168,19 +179,23 @@ export async function POST(request: NextRequest) {
     const difficultyMatch = topic.match(/\b(easy|beginner|medium|hard|difficult|advanced|tough|mdcat|ecat|neet|jee|upsc|exam)\b/i);
     const difficultyLabel = difficultyMatch ? difficultyMatch[1].toUpperCase() : "SMART MIX";
 
+    const safeFileName = escapePromptDelimiters(fileName || "notes.txt").slice(0, 120);
+    const safeFileText = escapePromptDelimiters(fileText);
+    const safeTopic = escapePromptDelimiters(topic);
+
     const notesSection = fileText
-      ? `\n\nUse the following uploaded notes/document (${fileName || "notes.txt"}):\n"""\n${fileText}\n"""`
+      ? `\n\nUse the following uploaded notes/document (${safeFileName}):\n"""\n${safeFileText}\n"""`
       : "";
 
     const promptText = contextImage
       ? `Create ${requestedCount} high-quality ${difficultyLabel} multiple choice questions based on this image${
-          topic ? ` and request: "${topic}"` : ""
+          safeTopic ? ` and request: "${safeTopic}"` : ""
         }.${notesSection} Do not repeat exact previous questions if earlier quizzes exist in history. Match the language requested by the user (English, Hindi, or Roman Urdu).`
       : fileText
         ? `Create ${requestedCount} high-quality ${difficultyLabel} multiple choice questions from the attached notes${
-            topic ? ` with focus on: "${topic}"` : ""
+            safeTopic ? ` with focus on: "${safeTopic}"` : ""
           }.${notesSection} Match the language requested by the user (English, Hindi, or Roman Urdu).`
-        : `Create ${requestedCount} high-quality ${difficultyLabel} multiple choice questions for: "${topic}". If the prompt refers to the ongoing conversation (e.g. "is par", "on this", "more mcqs"), base the quiz on our recent chat messages without repeating earlier questions. Match the language requested by the user (English, Hindi, or Roman Urdu).`;
+        : `Create ${requestedCount} high-quality ${difficultyLabel} multiple choice questions for: "${safeTopic}". If the prompt refers to the ongoing conversation (e.g. "is par", "on this", "more mcqs"), base the quiz on our recent chat messages without repeating earlier questions. Match the language requested by the user (English, Hindi, or Roman Urdu).`;
 
     const parts: Array<
       { text: string } | { inlineData: { mimeType: string; data: string } }
@@ -343,12 +358,16 @@ export async function POST(request: NextRequest) {
         : "[MCQs] From uploaded image";
     const assistantSummary = `Live MCQs Test: ${quiz.title} (${quiz.questions.length} questions)`;
 
+    const storedImage = imageData
+      ? await persistDataUrlToStorage(imageData, authData.user.id, "images")
+      : "";
+
     const newHistory: Message[] = [
       ...history,
       {
         role: "user",
         content: userDisplay,
-        ...(imageData ? { image: imageData } : {}),
+        ...(storedImage ? { image: storedImage } : {}),
       },
       { role: "assistant", content: assistantSummary, mcqs: quiz },
     ];
@@ -394,6 +413,9 @@ export async function POST(request: NextRequest) {
       summary: assistantSummary,
     });
   } catch (error) {
+    if (error instanceof RequestValidationError) {
+      return errorResponse(error.message, error.status);
+    }
     console.error("ASTRION MCQs error:", error);
     return errorResponse(
       "Could not generate MCQs right now. Please try again.",
