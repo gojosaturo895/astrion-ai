@@ -1112,7 +1112,7 @@ export async function POST(request: NextRequest) {
     );
 
     if (mode === "lyrics") {
-      const assistantText = `✍ Lyrics ready for **"${pack.title}"** (${pack.genre} · ${pack.bpm} BPM). Click **Make This Song (50 Tokens)** below to produce the full Suno-style track!`;
+      const assistantText = `✍ Lyrics ready for **"${pack.title}"** (${pack.genre} · ${pack.bpm} BPM). Click **Make This Song (50 Tokens)** below to produce the full track in Music Studio!`;
       const userLabel = `[Lyrics] ${rawPrompt || styleInput || pack.title}`;
       const newHistory: Message[] = [
         ...history,
@@ -1242,7 +1242,7 @@ export async function POST(request: NextRequest) {
       ? `🎵 **"${pack.title}"** (${pack.genre} · ${pack.mood} · ${pack.bpm} BPM) is ready!${
           isInfiniteTokens ? " (∞ Unlimited)" : ` (-${SONG_TOKEN_COST} tokens)`
         }`
-      : `🎵 Created Suno Song Studio pack for **"${pack.title}"** (${pack.genre} · ${pack.bpm} BPM). Cloud vocal engines are busy right now — ${
+      : `🎵 Created Music Studio pack for **"${pack.title}"** (${pack.genre} · ${pack.bpm} BPM). Cloud vocal engines are busy right now — ${
           isInfiniteTokens ? "tap Play Beat Synth or Retry!" : "your 50 tokens were refunded, and you can play the instant Beat Synth or Retry!"
         }`;
 
@@ -1297,7 +1297,7 @@ export async function POST(request: NextRequest) {
       audioUnavailable: !storedAudio,
       musicPack: pack,
       summary: assistantText,
-      provider: generatedAudio?.provider || "suno-pack-only",
+      provider: generatedAudio?.provider || "music-studio-pack",
       tokensRemaining,
       tokensSpent,
       isInfinite: isInfiniteTokens,

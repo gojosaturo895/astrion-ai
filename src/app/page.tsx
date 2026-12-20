@@ -1194,7 +1194,7 @@ function GeneratedMusicCard({
         <div className="suno-meta">
           <div className="suno-badge-row">
             <span className="mcq-tag">
-              {activeAudio ? "🎵 SUNO STUDIO · SONG" : "✍ SUNO STUDIO · LYRICS"}
+              {activeAudio ? "🎵 MUSIC STUDIO · SONG" : "✍ MUSIC STUDIO · LYRICS"}
             </span>
             <span className="suno-tag-pill">{pack.genre}</span>
             <span className="suno-tag-pill">{pack.bpm} BPM</span>
@@ -2013,7 +2013,7 @@ export default function Home() {
     }
   }
 
-  // Suno Music Studio generator: Make Lyrics (free) or Make Song (50 tokens per song) via /api/music.
+  // Music Studio generator: Make Lyrics (free) or Make Song (50 tokens per song) via /api/music.
   async function generateMusic(
     text?: string,
     mode: "song" | "lyrics" = "song",
@@ -3414,7 +3414,7 @@ export default function Home() {
                 }}
               >
                 <span className="plus-item-icon">🎵</span>
-                <span>Suno Music Studio</span>
+                <span>Music Studio</span>
                 <span className="plus-price-pill pro">50 🪙</span>
               </button>
               <button
@@ -3915,7 +3915,7 @@ export default function Home() {
               <div className="suno-studio-form-card">
                 <div className="suno-studio-top">
                   <div>
-                    <span className="mcq-tag">SUNO AI MUSIC &amp; LYRICS STUDIO</span>
+                    <span className="mcq-tag">ASTRION MUSIC STUDIO</span>
                     <h2>Create Your Song</h2>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
