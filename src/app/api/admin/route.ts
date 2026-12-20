@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { isUserVideoPro } from "@/lib/billing";
+import { MAX_GIFT_AMOUNT, MAX_TOKEN_CAP, readTokenStateFromMeta } from "@/lib/music-tokens";
 import {
   listComplaintRecords,
   updateComplaintRecordStatus,
@@ -245,6 +246,10 @@ export async function GET(request: NextRequest) {
         };
         const rl = rateByUserId.get(u.id);
         const videoPlan = isUserVideoPro(u);
+        const tokenState = readTokenStateFromMeta(
+          u.app_metadata as Record<string, unknown> | undefined,
+          u.email
+        );
         const confirmed = Boolean(u.email_confirmed_at || u.confirmed_at);
         const adminApproved = Boolean(u.app_metadata?.account_approved);
         const createdMs = new Date(u.created_at).getTime();
@@ -276,6 +281,8 @@ export async function GET(request: NextRequest) {
           videoPro: videoPlan.isPro,
           videoProAdmin: videoPlan.isAdmin,
           videoProExpiresAt: videoPlan.expiresAt,
+          musicTokens: tokenState.tokens,
+          infiniteTokens: tokenState.isInfinite,
         };
       })
       .sort(
@@ -370,7 +377,14 @@ export async function POST(request: NextRequest) {
     }
 
     if (
-      !["approve", "make_pro", "approve_and_pro", "revoke_pro"].includes(action)
+      ![
+        "approve",
+        "make_pro",
+        "approve_and_pro",
+        "revoke_pro",
+        "gift_tokens",
+        "toggle_infinite_tokens",
+      ].includes(action)
     ) {
       return errorResponse("Unsupported admin action.", 400);
     }
@@ -385,6 +399,8 @@ export async function POST(request: NextRequest) {
     const shouldApprove = action === "approve" || action === "approve_and_pro";
     const shouldEnablePro = action === "make_pro" || action === "approve_and_pro";
     const shouldRevokePro = action === "revoke_pro";
+    const isGiftTokens = action === "gift_tokens";
+    const isToggleInfinite = action === "toggle_infinite_tokens";
 
     const nextMeta: Record<string, unknown> = {
       ...currentMeta,
@@ -415,6 +431,21 @@ export async function POST(request: NextRequest) {
       nextExpiresAt = null;
       nextMeta.video_plan = "free";
       nextMeta.video_plan_expires_at = null;
+    } else if (isGiftTokens) {
+      const rawAmt = Number(body.amount ?? 150);
+      const giftAmt =
+        Number.isFinite(rawAmt) && rawAmt > 0
+          ? Math.min(MAX_GIFT_AMOUNT, Math.floor(rawAmt))
+          : 150;
+      const curTok = Number(currentMeta.music_tokens ?? 0);
+      const safeCur = Number.isFinite(curTok) && curTok >= 0 ? Math.floor(curTok) : 0;
+      nextMeta.music_tokens = Math.min(MAX_TOKEN_CAP, safeCur + giftAmt);
+      nextMeta.last_token_gift_by = adminEmail;
+      nextMeta.last_token_gift_at = nowIso;
+    } else if (isToggleInfinite) {
+      nextMeta.infinite_tokens = Boolean(body.infinite);
+      nextMeta.last_token_gift_by = adminEmail;
+      nextMeta.last_token_gift_at = nowIso;
     }
 
     const updateAttributes: {
@@ -445,6 +476,11 @@ export async function POST(request: NextRequest) {
       app_metadata: nextMeta,
     });
 
+    const tokenAfter = readTokenStateFromMeta(
+      nextMeta,
+      updatedUser.email
+    );
+
     return NextResponse.json({
       success: true,
       userId: targetUserId,
@@ -458,6 +494,8 @@ export async function POST(request: NextRequest) {
         typeof nextMeta.approved_at === "string" ? nextMeta.approved_at : null,
       videoPro: planAfter.isPro,
       expiresAt: planAfter.expiresAt,
+      musicTokens: tokenAfter.tokens,
+      infiniteTokens: tokenAfter.isInfinite,
     });
   } catch (error) {
     if (error instanceof RequestValidationError) {

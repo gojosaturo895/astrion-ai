@@ -1433,9 +1433,18 @@ export default function Home() {
   const [attachedDoc, setAttachedDoc] = useState<AttachedDoc | null>(null);
   const [activeView, setActiveView] = useState<"chat" | "music">("chat");
   const [musicTokens, setMusicTokens] = useState<number>(0);
+  const [isInfiniteTokens, setIsInfiniteTokens] = useState<boolean>(false);
+  const [canGiftTokens, setCanGiftTokens] = useState<boolean>(false);
   const [canClaimDaily, setCanClaimDaily] = useState<boolean>(false);
   const [claimingTokens, setClaimingTokens] = useState<boolean>(false);
   const [tokenNotice, setTokenNotice] = useState<string>("");
+  const [giftModalOpen, setGiftModalOpen] = useState<boolean>(false);
+  const [giftEmail, setGiftEmail] = useState<string>("");
+  const [giftAmount, setGiftAmount] = useState<number>(150);
+  const [giftGrantInfinite, setGiftGrantInfinite] = useState<boolean>(false);
+  const [giftLoading, setGiftLoading] = useState<boolean>(false);
+  const [giftFeedback, setGiftFeedback] = useState<string>("");
+  const [giftError, setGiftError] = useState<string>("");
   const [studioCustomMode, setStudioCustomMode] = useState<boolean>(false);
   const [studioPrompt, setStudioPrompt] = useState<string>("");
   const [studioError, setStudioError] = useState<string>("");
@@ -1648,9 +1657,13 @@ export default function Home() {
       if (tokRes?.ok && active) {
         const tokInfo = (await tokRes.json()) as {
           tokens?: number;
+          isInfinite?: boolean;
+          canGift?: boolean;
           canClaim?: boolean;
         };
         setMusicTokens(Number(tokInfo.tokens ?? 0));
+        setIsInfiniteTokens(Boolean(tokInfo.isInfinite));
+        setCanGiftTokens(Boolean(tokInfo.canGift));
         setCanClaimDaily(Boolean(tokInfo.canClaim));
       }
 
@@ -1954,6 +1967,52 @@ export default function Home() {
     }
   }
 
+  async function sendTokenGift(e: React.FormEvent) {
+    e.preventDefault();
+    if (!user || !canGiftTokens || giftLoading) return;
+    const recipient = giftEmail.trim();
+    if (!recipient) {
+      setGiftError("Please enter the recipient's email address.");
+      return;
+    }
+
+    setGiftLoading(true);
+    setGiftError("");
+    setGiftFeedback("");
+    try {
+      const res = await fetchWithFreshAuth("/api/music/tokens", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "gift",
+          targetEmail: recipient,
+          amount: giftGrantInfinite ? 0 : Math.max(1, Math.round(giftAmount || 150)),
+          ...(giftGrantInfinite ? { infinite: true } : {}),
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        targetEmail?: string;
+        tokens?: number;
+        isInfinite?: boolean;
+        giftedAmount?: number;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || "Could not send gift.");
+      }
+      setGiftFeedback(
+        data.isInfinite
+          ? `Granted ∞ Infinite tokens to ${data.targetEmail}!`
+          : `Gifted +${data.giftedAmount} tokens to ${data.targetEmail} (Balance: ${data.tokens} 🪙)`
+      );
+      setGiftEmail("");
+    } catch (err: unknown) {
+      setGiftError(err instanceof Error ? err.message : "Could not send gift.");
+    } finally {
+      setGiftLoading(false);
+    }
+  }
+
   // Suno Music Studio generator: Make Lyrics (free) or Make Song (50 tokens per song) via /api/music.
   async function generateMusic(
     text?: string,
@@ -1976,7 +2035,7 @@ export default function Home() {
       return;
     }
 
-    if (mode === "song" && musicTokens < 50) {
+    if (mode === "song" && !isInfiniteTokens && musicTokens < 50) {
       setStudioError(
         canClaimDaily
           ? "You need 50 tokens per song — click '🎁 Claim 150 Daily' at the top first!"
@@ -3423,6 +3482,102 @@ export default function Home() {
         />
       )}
 
+      {giftModalOpen && canGiftTokens && (
+        <div
+          className="lightbox-overlay"
+          onClick={() => setGiftModalOpen(false)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="pro-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="pro-modal-header">
+              <span className="mcq-tag">OWNER TOKEN GIFTING</span>
+              <button
+                type="button"
+                className="pro-modal-close"
+                onClick={() => setGiftModalOpen(false)}
+                aria-label="Close gift modal"
+              >
+                ×
+              </button>
+            </div>
+            <h2>🎁 Gift Music Tokens</h2>
+            <p className="pro-activation-hint" style={{ marginBottom: 12 }}>
+              Send tokens (or unlimited ∞ tokens) to any registered user by
+              email.
+            </p>
+            <form onSubmit={sendTokenGift} className="gift-modal-form">
+              <label className="suno-field-label">Recipient Email</label>
+              <input
+                type="email"
+                className="suno-style-input"
+                value={giftEmail}
+                onChange={(e) => setGiftEmail(e.target.value)}
+                placeholder="user@gmail.com"
+                required
+              />
+
+              <label className="suno-field-label">Quick Gift Amount</label>
+              <div className="suno-genre-chips">
+                {([50, 150, 500, 1000, 5000] as const).map((amt) => (
+                  <button
+                    key={amt}
+                    type="button"
+                    className={`mini-ratio-btn ${
+                      !giftGrantInfinite && giftAmount === amt ? "active" : ""
+                    }`}
+                    onClick={() => {
+                      setGiftGrantInfinite(false);
+                      setGiftAmount(amt);
+                    }}
+                  >
+                    +{amt} 🪙
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className={`mini-ratio-btn ${giftGrantInfinite ? "active" : ""}`}
+                  onClick={() => setGiftGrantInfinite((v) => !v)}
+                >
+                  ∞ Infinite
+                </button>
+              </div>
+
+              {!giftGrantInfinite && (
+                <>
+                  <label className="suno-field-label">Custom Token Amount</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100000}
+                    className="suno-style-input"
+                    value={giftAmount}
+                    onChange={(e) => setGiftAmount(Number(e.target.value))}
+                  />
+                </>
+              )}
+
+              {giftError && <p className="pro-modal-error">{giftError}</p>}
+              {giftFeedback && (
+                <div className="complaint-feedback ok">{giftFeedback}</div>
+              )}
+
+              <button
+                type="submit"
+                className="primary-button"
+                disabled={giftLoading}
+              >
+                {giftLoading
+                  ? "Sending Gift..."
+                  : giftGrantInfinite
+                    ? "Grant ∞ Infinite Tokens"
+                    : `Send +${giftAmount || 0} 🪙 Gift`}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
       {upgradeModalOpen && (
         <div
           className="lightbox-overlay"
@@ -3677,26 +3832,47 @@ export default function Home() {
 
           <div className="topbar-right-group">
             <div className="token-wallet-bar">
-              <span className="token-balance-pill" title="50 tokens per AI song">
-                🪙 {musicTokens}
+              <span
+                className="token-balance-pill"
+                title={
+                  isInfiniteTokens
+                    ? "Unlimited tokens (Owner / VIP)"
+                    : "50 tokens per AI song"
+                }
+              >
+                🪙 {isInfiniteTokens ? "∞ Unlimited" : musicTokens}
               </span>
-              {canClaimDaily ? (
+              {canGiftTokens && (
                 <button
                   type="button"
                   className="token-claim-btn"
-                  disabled={claimingTokens}
-                  onClick={() => void claimDailyTokens()}
+                  onClick={() => {
+                    setGiftError("");
+                    setGiftFeedback("");
+                    setGiftModalOpen(true);
+                  }}
                 >
-                  {claimingTokens ? "Claiming..." : "🎁 Claim 150 Daily"}
+                  🎁 Gift Tokens
                 </button>
-              ) : (
-                <span
-                  className="token-claimed-pill"
-                  title="Daily 150 tokens claimed today"
-                >
-                  ✓ Claimed Today
-                </span>
               )}
+              {!isInfiniteTokens &&
+                (canClaimDaily ? (
+                  <button
+                    type="button"
+                    className="token-claim-btn"
+                    disabled={claimingTokens}
+                    onClick={() => void claimDailyTokens()}
+                  >
+                    {claimingTokens ? "Claiming..." : "🎁 Claim 150 Daily"}
+                  </button>
+                ) : (
+                  <span
+                    className="token-claimed-pill"
+                    title="Daily 150 tokens claimed today"
+                  >
+                    ✓ Claimed Today
+                  </span>
+                ))}
               {tokenNotice && (
                 <span className="token-toast">{tokenNotice}</span>
               )}
@@ -3743,7 +3919,9 @@ export default function Home() {
                     <h2>Create Your Song</h2>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <div className="suno-cost-chip">50 🪙 / Song</div>
+                    <div className="suno-cost-chip">
+                      {isInfiniteTokens ? "∞ Unlimited" : "50 🪙 / Song"}
+                    </div>
                     <button
                       type="button"
                       className="admin-mini-btn"
@@ -3903,7 +4081,9 @@ export default function Home() {
                 >
                   {studioLoadingMode === "song"
                     ? "⏳ Producing Song & Vocals..."
-                    : "🎵 Make This Song · 50 Tokens"}
+                    : isInfiniteTokens
+                      ? "🎵 Make This Song · ∞ Unlimited"
+                      : "🎵 Make This Song · 50 Tokens"}
                 </button>
               </div>
 
@@ -3911,7 +4091,7 @@ export default function Home() {
                 <div className="suno-library-head">
                   <h3>Your Songs &amp; Lyrics ({studioTracks.length})</h3>
                   <span className="suno-hint-text">
-                    Balance: 🪙 {musicTokens} tokens
+                    Balance: 🪙 {isInfiniteTokens ? "∞ Unlimited" : `${musicTokens} tokens`}
                   </span>
                 </div>
 

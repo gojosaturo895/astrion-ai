@@ -1064,6 +1064,7 @@ export async function POST(request: NextRequest) {
 
     let walletMeta: Record<string, unknown> = {};
     let currentTokens = 0;
+    let isInfiniteTokens = false;
 
     if (mode === "song") {
       if (!supabaseAdmin) {
@@ -1078,14 +1079,16 @@ export async function POST(request: NextRequest) {
         string,
         unknown
       >;
-      const walletState = readTokenStateFromMeta(walletMeta);
+      const walletState = readTokenStateFromMeta(walletMeta, authData.user.email);
       currentTokens = walletState.tokens;
-      if (currentTokens < SONG_TOKEN_COST) {
+      isInfiniteTokens = walletState.isInfinite;
+      if (!isInfiniteTokens && currentTokens < SONG_TOKEN_COST) {
         return NextResponse.json(
           {
             error: `You need ${SONG_TOKEN_COST} tokens to generate a song (you have ${currentTokens}). Click "Claim 150 Tokens" at the top!`,
             code: "INSUFFICIENT_TOKENS",
             tokens: currentTokens,
+            isInfinite: false,
             required: SONG_TOKEN_COST,
           },
           { status: 402 }
@@ -1158,10 +1161,10 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Deduct 50 tokens for song generation; automatically refund if all cloud audio engines fail.
+    // Deduct 50 tokens for non-infinite users; automatically refund if all cloud audio engines fail.
     let tokensRemaining = currentTokens;
     let tokensSpent = 0;
-    if (supabaseAdmin) {
+    if (supabaseAdmin && !isInfiniteTokens) {
       const deducted = Math.max(0, currentTokens - SONG_TOKEN_COST);
       const { error: deductErr } =
         await supabaseAdmin.auth.admin.updateUserById(authData.user.id, {
@@ -1236,8 +1239,12 @@ export async function POST(request: NextRequest) {
     }
 
     const assistantText = storedAudio
-      ? `🎵 **"${pack.title}"** (${pack.genre} · ${pack.mood} · ${pack.bpm} BPM) is ready! (-${SONG_TOKEN_COST} tokens)`
-      : `🎵 Created Suno Song Studio pack for **"${pack.title}"** (${pack.genre} · ${pack.bpm} BPM). Cloud vocal engines are busy right now — your 50 tokens were refunded, and you can play the instant Beat Synth or Retry!`;
+      ? `🎵 **"${pack.title}"** (${pack.genre} · ${pack.mood} · ${pack.bpm} BPM) is ready!${
+          isInfiniteTokens ? " (∞ Unlimited)" : ` (-${SONG_TOKEN_COST} tokens)`
+        }`
+      : `🎵 Created Suno Song Studio pack for **"${pack.title}"** (${pack.genre} · ${pack.bpm} BPM). Cloud vocal engines are busy right now — ${
+          isInfiniteTokens ? "tap Play Beat Synth or Retry!" : "your 50 tokens were refunded, and you can play the instant Beat Synth or Retry!"
+        }`;
 
     const userLabel = `[Music] ${rawPrompt || styleInput || pack.title}`;
     const newHistory: Message[] = [
@@ -1293,6 +1300,7 @@ export async function POST(request: NextRequest) {
       provider: generatedAudio?.provider || "suno-pack-only",
       tokensRemaining,
       tokensSpent,
+      isInfinite: isInfiniteTokens,
     });
   } catch (err) {
     if (err instanceof RequestValidationError) {

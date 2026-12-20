@@ -29,6 +29,8 @@ type AdminUser = {
   videoPro: boolean;
   videoProAdmin?: boolean;
   videoProExpiresAt: string | null;
+  musicTokens?: number;
+  infiniteTokens?: boolean;
 };
 
 type AdminConversation = {
@@ -327,6 +329,59 @@ export default function AdminPage() {
       setError(err instanceof Error ? err.message : "Could not load chat.");
     } finally {
       setLoadingChatId(null);
+    }
+  }
+
+  async function giftUserTokens(
+    target: AdminUser,
+    options: { amount?: number; infinite?: boolean }
+  ) {
+    setTogglingUserId(target.id);
+    setError("");
+    setActionNotice("");
+    try {
+      const action =
+        options.infinite !== undefined ? "toggle_infinite_tokens" : "gift_tokens";
+      const response = await fetchWithAdminAuth("/api/admin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId: target.id,
+          action,
+          ...(options.amount ? { amount: options.amount } : {}),
+          ...(options.infinite !== undefined
+            ? { infinite: options.infinite }
+            : {}),
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || "Could not gift tokens.");
+      }
+
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === target.id
+            ? {
+                ...u,
+                musicTokens: Number(result.musicTokens ?? u.musicTokens ?? 0),
+                infiniteTokens: Boolean(result.infiniteTokens),
+              }
+            : u
+        )
+      );
+
+      setActionNotice(
+        options.infinite !== undefined
+          ? options.infinite
+            ? `Granted ∞ Infinite tokens to ${target.email}`
+            : `Removed ∞ Infinite tokens from ${target.email}`
+          : `Gifted +${options.amount || 150} tokens to ${target.email}`
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Could not gift tokens.");
+    } finally {
+      setTogglingUserId(null);
     }
   }
 
@@ -642,7 +697,15 @@ export default function AdminPage() {
                         </div>
                       </td>
                       <td>
-                        {u.conversationCount} chats · {u.promptCount} prompts
+                        <div>
+                          {u.conversationCount} chats · {u.promptCount} prompts
+                        </div>
+                        <div className="admin-user-sub">
+                          Music:{" "}
+                          {u.infiniteTokens
+                            ? "🪙 ∞ Infinite"
+                            : `🪙 ${u.musicTokens ?? 0} tokens`}
+                        </div>
                       </td>
                       <td>{formatDate(u.createdAt)}</td>
                       <td>
@@ -688,6 +751,42 @@ export default function AdminPage() {
                                 : u.videoPro
                                   ? "Revoke Pro"
                                   : "⭐ Make Pro"}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="admin-mini-btn pro"
+                            disabled={busy}
+                            onClick={() =>
+                              void giftUserTokens(u, { amount: 150 })
+                            }
+                          >
+                            +150 🪙
+                          </button>
+                          <button
+                            type="button"
+                            className="admin-mini-btn pro"
+                            disabled={busy}
+                            onClick={() =>
+                              void giftUserTokens(u, { amount: 500 })
+                            }
+                          >
+                            +500 🪙
+                          </button>
+                          {!u.videoProAdmin && (
+                            <button
+                              type="button"
+                              className={`admin-mini-btn ${
+                                u.infiniteTokens ? "active" : ""
+                              }`}
+                              disabled={busy}
+                              onClick={() =>
+                                void giftUserTokens(u, {
+                                  infinite: !u.infiniteTokens,
+                                })
+                              }
+                            >
+                              {u.infiniteTokens ? "∞ ON" : "Set ∞"}
                             </button>
                           )}
                           <button
