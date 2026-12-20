@@ -14,7 +14,7 @@ import {
   safeFetchRemoteBytes,
 } from "@/lib/security";
 
-export const maxDuration = 120;
+export const maxDuration = 300;
 
 type MusicPack = {
   title: string;
@@ -490,6 +490,117 @@ async function generateWithPollinationsMusic(
   return null;
 }
 
+async function extractGradioAudioFromSse(
+  sse: string,
+  authHeaders: Record<string, string> | undefined,
+  provider: string
+): Promise<{ audioDataUrl: string; provider: string }> {
+  const inlineMatch = sse.match(
+    /data:(audio\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)/i
+  );
+  if (inlineMatch) {
+    const mime = inlineMatch[1].toLowerCase();
+    const b64 = inlineMatch[2];
+    if (b64.length > 34_000_000) {
+      throw new Error("Generated audio exceeds size limit.");
+    }
+    return {
+      audioDataUrl: `data:${mime};base64,${b64}`,
+      provider,
+    };
+  }
+
+  const urlMatch = sse.match(/"url":\s*"([^"]+)"/);
+  const audioUrl = urlMatch?.[1];
+  if (!audioUrl) {
+    throw new Error(`${provider} returned no audio output.`);
+  }
+
+  const { buffer, contentType } = await safeFetchRemoteBytes(audioUrl, {
+    maxBytes: 24 * 1024 * 1024,
+    timeoutMs: 22_000,
+    allowedHostSuffixes: ALLOWED_MUSIC_REMOTE_HOSTS,
+    authHostSuffixes: [".hf.space", ".huggingface.co"],
+    headers: authHeaders,
+  });
+  const mime = contentType.startsWith("audio/") ? contentType : "audio/wav";
+  return {
+    audioDataUrl: `data:${mime};base64,${buffer.toString("base64")}`,
+    provider,
+  };
+}
+
+async function generateWithAceStepJamSpace(
+  pack: MusicPack,
+  hfToken?: string
+): Promise<{ audioDataUrl: string; provider: string } | null> {
+  const spaceBase = "https://victor-ace-step-jam.hf.space";
+  const attempt = async (token?: string) => {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const startRes = await fetch(`${spaceBase}/gradio_api/call/generate`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        data: [
+          pack.styleTags,
+          pack.instrumental ? "[instrumental]" : pack.lyrics.slice(0, 1600),
+          Math.min(60, Math.max(15, pack.duration)),
+          8,
+          7,
+          -1,
+          "",
+          0.8,
+        ],
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+
+    if (!startRes.ok) {
+      throw new Error(`ACE-Step-Jam init HTTP ${startRes.status}`);
+    }
+    const { event_id } = (await startRes.json()) as { event_id?: string };
+    if (!event_id) throw new Error("ACE-Step-Jam returned no event_id.");
+
+    const authHeaders = token ? { Authorization: `Bearer ${token}` } : undefined;
+    const resultRes = await fetch(
+      `${spaceBase}/gradio_api/call/generate/${event_id}`,
+      {
+        headers: authHeaders,
+        signal: AbortSignal.timeout(65_000),
+      }
+    );
+    if (!resultRes.ok) {
+      throw new Error(`ACE-Step-Jam stream HTTP ${resultRes.status}`);
+    }
+    const sse = await resultRes.text();
+    if (sse.includes("event: error")) {
+      throw new Error("ACE-Step-Jam inference error.");
+    }
+    return extractGradioAudioFromSse(
+      sse,
+      authHeaders,
+      token ? "hf-space:ace-step-jam-auth" : "hf-space:ace-step-jam"
+    );
+  };
+
+  const tokenOrder: Array<string | undefined> = hfToken
+    ? [hfToken, undefined]
+    : [undefined];
+  for (const tok of tokenOrder) {
+    try {
+      return await attempt(tok);
+    } catch (err) {
+      console.warn(
+        `ACE-Step-Jam (${tok ? "auth" : "anon"}) failed:`,
+        err
+      );
+    }
+  }
+  return null;
+}
+
 async function generateWithAceStepSpace(
   pack: MusicPack,
   hfToken?: string
@@ -507,19 +618,19 @@ async function generateWithAceStepSpace(
           Math.min(60, Math.max(15, pack.duration)),
           pack.styleTags,
           pack.instrumental ? "[inst]" : pack.lyrics.slice(0, 1500),
-          35,
+          30,
           15,
           "euler",
           "apg",
           10,
-          "-1",
+          null,
           0.5,
           0,
           3,
           true,
+          false,
           true,
-          true,
-          "",
+          null,
           0,
           0,
           false,
@@ -552,22 +663,11 @@ async function generateWithAceStepSpace(
     if (sse.includes("event: error")) {
       throw new Error("ACE-Step inference error.");
     }
-    const urlMatch = sse.match(/"url":\s*"([^"]+)"/);
-    const audioUrl = urlMatch?.[1];
-    if (!audioUrl) throw new Error("ACE-Step returned no audio URL.");
-
-    const { buffer, contentType } = await safeFetchRemoteBytes(audioUrl, {
-      maxBytes: 24 * 1024 * 1024,
-      timeoutMs: 22_000,
-      allowedHostSuffixes: ALLOWED_MUSIC_REMOTE_HOSTS,
-      authHostSuffixes: [".hf.space", ".huggingface.co"],
-      headers: authHeaders,
-    });
-    const mime = contentType.startsWith("audio/") ? contentType : "audio/wav";
-    return {
-      audioDataUrl: `data:${mime};base64,${buffer.toString("base64")}`,
-      provider: token ? "hf-space:ace-step-auth" : "hf-space:ace-step",
-    };
+    return extractGradioAudioFromSse(
+      sse,
+      authHeaders,
+      token ? "hf-space:ace-step-auth" : "hf-space:ace-step"
+    );
   };
 
   try {
@@ -610,8 +710,8 @@ async function generateWithDiffRhythmSpace(
           4,
           "mp3",
           "euler",
-          "speed",
-          Math.min(95, Math.max(20, pack.duration)),
+          "speed first",
+          95,
         ],
       }),
       signal: AbortSignal.timeout(14_000),
@@ -1086,6 +1186,9 @@ export async function POST(request: NextRequest) {
     );
 
     const audioPromise = (async () => {
+      const jam = await generateWithAceStepJamSpace(pack, hfToken);
+      if (jam) return jam;
+
       const polMusic = await generateWithPollinationsMusic(pack, pollinationsKey);
       if (polMusic) return polMusic;
 

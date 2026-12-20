@@ -1495,7 +1495,7 @@ export default function Home() {
   const abortRef = useRef<AbortController | null>(null);
   const openChatSeqRef = useRef(0);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const submitFnRef = useRef<(overrideText?: string) => void>(() => {});
+  const submitFnRef = useRef<(overrideText?: string) => void>(() => { });
   const trackSeqRef = useRef(0);
 
   useEffect(() => {
@@ -1749,6 +1749,7 @@ export default function Home() {
     setAttachedImage(null);
     setAttachedDoc(null);
     setComposerMode("auto");
+    setActiveView("chat");
     setPlusMenuOpen(false);
     setSidebarOpen(false);
   }
@@ -1820,6 +1821,7 @@ export default function Home() {
       setAttachedImage(null);
       setAttachedDoc(null);
       setComposerMode("auto");
+      setActiveView("chat");
       setPlusMenuOpen(false);
     } catch (err: unknown) {
       if (openChatSeqRef.current !== seq) return;
@@ -2194,7 +2196,7 @@ export default function Home() {
       Math.max(
         1,
         durationOverride ??
-          (promptDurMatch ? Number(promptDurMatch[1]) : videoDuration)
+        (promptDurMatch ? Number(promptDurMatch[1]) : videoDuration)
       )
     );
     if ((!prompt && !imgToSend) || loading || !user) return;
@@ -2347,11 +2349,11 @@ export default function Home() {
 
           renderData = renderRes
             ? ((await renderRes.json().catch(() => ({}))) as {
-                video?: string;
-                clips?: VideoClip[];
-                error?: string;
-                code?: string;
-              })
+              video?: string;
+              clips?: VideoClip[];
+              error?: string;
+              code?: string;
+            })
             : {};
 
           if ((renderRes && renderRes.ok) || renderData.code === "GPU_BUSY") {
@@ -2411,22 +2413,22 @@ export default function Home() {
             if (last && last.role === "assistant") {
               updated[updated.length - 1] = motionFull
                 ? {
-                    ...last,
-                    content: `AI Video (${motionFull.duration}s · ${ratio}) ready: ${pack?.title || prompt}`,
-                    video: motionFull.url,
-                    clips: [
-                      {
-                        url: motionFull.url,
-                        duration: motionFull.duration,
-                        label: `${motionFull.duration}s Full Video`,
-                        hasEmbeddedAudio: motionFull.hasAudio,
-                      },
-                    ],
-                  }
+                  ...last,
+                  content: `AI Video (${motionFull.duration}s · ${ratio}) ready: ${pack?.title || prompt}`,
+                  video: motionFull.url,
+                  clips: [
+                    {
+                      url: motionFull.url,
+                      duration: motionFull.duration,
+                      label: `${motionFull.duration}s Full Video`,
+                      hasEmbeddedAudio: motionFull.hasAudio,
+                    },
+                  ],
+                }
                 : {
-                    ...last,
-                    content: lastRenderErr || "Video GPU is busy right now. Tap Regenerate Video to retry.",
-                  };
+                  ...last,
+                  content: lastRenderErr || "Video GPU is busy right now. Tap Regenerate Video to retry.",
+                };
             }
             return updated;
           });
@@ -2847,11 +2849,11 @@ export default function Home() {
             "song",
             targetMsg?.musicPack
               ? {
-                  lyrics: targetMsg.musicPack.lyrics,
-                  style: targetMsg.musicPack.styleTags,
-                  instrumental: targetMsg.musicPack.instrumental,
-                  duration: targetMsg.musicPack.duration,
-                }
+                lyrics: targetMsg.musicPack.lyrics,
+                style: targetMsg.musicPack.styleTags,
+                instrumental: targetMsg.musicPack.instrumental,
+                duration: targetMsg.musicPack.duration,
+              }
               : undefined
           );
         } else if (/^(?:\[MCQs\]\s*)+/i.test(prev.content)) {
@@ -3345,6 +3347,19 @@ export default function Home() {
               </button>
               <button
                 type="button"
+                className={`plus-popover-item ${activeView === "music" ? "active" : ""}`}
+                role="menuitem"
+                onClick={() => {
+                  setPlusMenuOpen(false);
+                  setActiveView("music");
+                }}
+              >
+                <span className="plus-item-icon">🎵</span>
+                <span>Suno Music Studio</span>
+                <span className="plus-price-pill pro">50 🪙</span>
+              </button>
+              <button
+                type="button"
                 className={`plus-popover-item ${composerMode === "mcqs" ? "active" : ""}`}
                 role="menuitem"
                 onClick={() => {
@@ -3584,9 +3599,8 @@ export default function Home() {
         <div className="chat-list">
           {filteredChats.map((chat) => (
             <div
-              className={`chat-row ${
-                currentChat === chat.id || openingChatId === chat.id ? "selected" : ""
-              }`}
+              className={`chat-row ${currentChat === chat.id || openingChatId === chat.id ? "selected" : ""
+                }`}
               key={chat.id}
             >
               <button
@@ -3659,29 +3673,7 @@ export default function Home() {
           >
             ☰
           </button>
-          <div className="topbar-left-group">
-            <div className="topbar-brand">ASTRION AI</div>
-            <div className="topbar-view-tabs" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeView === "chat"}
-                className={`topbar-view-btn ${activeView === "chat" ? "active" : ""}`}
-                onClick={() => setActiveView("chat")}
-              >
-                💬 Chat
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeView === "music"}
-                className={`topbar-view-btn ${activeView === "music" ? "active" : ""}`}
-                onClick={() => setActiveView("music")}
-              >
-                🎵 Suno Music
-              </button>
-            </div>
-          </div>
+          <div className="topbar-brand">ASTRION AI</div>
 
           <div className="topbar-right-group">
             <div className="token-wallet-bar">
@@ -3750,7 +3742,16 @@ export default function Home() {
                     <span className="mcq-tag">SUNO AI MUSIC &amp; LYRICS STUDIO</span>
                     <h2>Create Your Song</h2>
                   </div>
-                  <div className="suno-cost-chip">50 🪙 / Song</div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <div className="suno-cost-chip">50 🪙 / Song</div>
+                    <button
+                      type="button"
+                      className="admin-mini-btn"
+                      onClick={() => setActiveView("chat")}
+                    >
+                      ← Back to Chat
+                    </button>
+                  </div>
                 </div>
 
                 <div className="suno-mode-toggle">
@@ -3986,9 +3987,8 @@ export default function Home() {
               {messages.map((message, index) => (
                 <article
                   key={index}
-                  className={`message ${
-                    message.role === "user" ? "user-message" : "assistant-message"
-                  }`}
+                  className={`message ${message.role === "user" ? "user-message" : "assistant-message"
+                    }`}
                 >
                   {message.role === "assistant" && (
                     <div className="message-icon">✦</div>
@@ -4021,8 +4021,7 @@ export default function Home() {
                         disabled={loading}
                         onMore={() =>
                           void generateMcqs(
-                            `Create 5 more unique non-repeating MCQs on: ${
-                              message.mcqs?.title || "the same topic"
+                            `Create 5 more unique non-repeating MCQs on: ${message.mcqs?.title || "the same topic"
                             }`,
                             null,
                             null
