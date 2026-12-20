@@ -3784,48 +3784,6 @@ export default function Home() {
           <section className="chatgpt-welcome">
             <h1>What can I help with?</h1>
             <div className="chatgpt-welcome-composer">{composerForm}</div>
-            <div className="suno-quick-bar">
-              <button
-                type="button"
-                className="suno-quick-pill"
-                onClick={() => {
-                  setComposerMode("music");
-                  textareaRef.current?.focus();
-                }}
-              >
-                🎵 Make Song (Suno AI)
-              </button>
-              <button
-                type="button"
-                className="suno-quick-pill"
-                onClick={() => {
-                  setComposerMode("lyrics");
-                  textareaRef.current?.focus();
-                }}
-              >
-                ✍ Make Lyrics
-              </button>
-              <button
-                type="button"
-                className="suno-quick-pill"
-                onClick={() => {
-                  setComposerMode("image");
-                  textareaRef.current?.focus();
-                }}
-              >
-                🎨 Create Image
-              </button>
-              <button
-                type="button"
-                className="suno-quick-pill"
-                onClick={() => {
-                  setComposerMode("mcqs");
-                  textareaRef.current?.focus();
-                }}
-              >
-                ☑ Live MCQs
-              </button>
-            </div>
             <div className="welcome-complaint-area">
               <ComplaintBox supabase={supabase} userEmail={user.email} />
             </div>
