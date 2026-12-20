@@ -18,6 +18,7 @@ import {
   renderMotionVideoFromKeyframes,
 } from "@/lib/motion-video";
 import { isSafeCheckoutUrl, sanitizeClientUrl } from "@/lib/url-safety";
+import { renderSynthBackingTrack } from "@/lib/synth-music";
 
 type McqQuestion = {
   question: string;
@@ -58,6 +59,22 @@ type VideoDirectorPack = {
   caption: string;
 };
 
+type MusicPack = {
+  title: string;
+  genre: string;
+  mood: string;
+  bpm: number;
+  language: string;
+  styleTags: string;
+  instrumental: boolean;
+  duration: number;
+  lyrics: string;
+  lrc?: string;
+  coverPrompt: string;
+  coverImage?: string;
+  provider?: string;
+};
+
 type Message = {
   role: "user" | "assistant";
   content: string;
@@ -69,6 +86,7 @@ type Message = {
   keyframes?: string[];
   clips?: VideoClip[];
   videoPack?: VideoDirectorPack;
+  musicPack?: MusicPack;
 };
 
 type Chat = {
@@ -79,7 +97,7 @@ type Chat = {
 };
 
 const NON_IMAGE_NOUNS =
-  /\b(mcq|mcqs|quiz|test|exam|video|videos|youtube|short|shorts|reel|reels|flow|veo|prompt|prompts|script|story|stories|code|coding|app|website|site|webpage|page|component|program|function|api|sql|database|javascript|typescript|python|html|css|react|nextjs|java|calculator|plan|schedule|list|ideas|idea|poem|essay|email|letter|resume|joke|comedy|song|lyrics|summary|table|note|notes|game|bot|project|tutorial|guide|explain|difference|how|why|what|when|who|laugh|smile|sense|sure|error|bug|fix|upload|download)\b/i;
+  /\b(mcq|mcqs|quiz|test|exam|video|videos|youtube|short|shorts|reel|reels|flow|veo|prompt|prompts|script|story|stories|code|coding|app|website|site|webpage|page|component|program|function|api|sql|database|javascript|typescript|python|html|css|react|nextjs|java|calculator|plan|schedule|list|ideas|idea|poem|essay|email|letter|resume|joke|comedy|song|songs|lyrics|music|gaana|gana|rap|beat|beats|melody|track|suno|chorus|summary|table|note|notes|game|bot|project|tutorial|guide|explain|difference|how|why|what|when|who|laugh|smile|sense|sure|error|bug|fix|upload|download)\b/i;
 
 const EXPLICIT_IMAGE_WORDS =
   /\b(image|images|img|picture|pictures|pic|pics|photo|photos|fotu|wallpaper|wallpapers|poster|avatar|portrait|logo|illustration|artwork|sketch|painting|thumbnail|tasveer|tasweer|chitra|dp|art)\b/i;
@@ -174,6 +192,60 @@ function isMcqIntent(text: string): boolean {
       trimmed
     ) ||
     /^\d{1,2}\s*(sawal|questions?)\b/i.test(trimmed)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isLyricsIntent(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (
+    /^(what\s+is|what\s+are|explain|define|meaning\s+of)\b/i.test(trimmed) ||
+    /\blyrics\s+(kya\s+hota|kya\s+hai|meaning)\b/i.test(trimmed)
+  ) {
+    return false;
+  }
+  const wantsFullSongAudio =
+    /\b(make\s+(this|a)\s+song|turn\s+(this|it|these)\s+into\s+a?\s*song|sing\s+this|generate\s+(a\s+)?song|create\s+(a\s+)?song|song\s+(bna|bnao|bana|chiya|chahiye)|gaana\s+(bna|bnao|bana))\b/i.test(
+      trimmed
+    );
+  if (wantsFullSongAudio) return false;
+
+  return (
+    /\b(make|write|create|generate|compose|likh|likho|likh\s*do|bna|bnao|bna\s*do|bna\s*ka\s*do|bana|bana\s*do|bana\s*ka\s*do|chahiye|chiya|give\s+me)\b/i.test(
+      trimmed
+    ) && /\b(lyrics|lyric|gaane\s+ke\s+bol|song\s+words)\b/i.test(trimmed)
+  );
+}
+
+function isMusicIntent(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (
+    /^(what\s+is|what\s+are|explain|define|how\s+to\s+make)\b/i.test(trimmed) ||
+    /\b(song|music|gaana)\s+(kya\s+hota|kya\s+hai|meaning)\b/i.test(trimmed)
+  ) {
+    return false;
+  }
+
+  const mentionsSongWord =
+    /\b(songs?|music|gaana|gana|track|tracks|beat|beats|melody|suno|rap\s+song|lofi\s+track|instrumental)\b/i.test(
+      trimmed
+    );
+  const mentionsCreateVerb =
+    /\b(make|create|generate|compose|produce|sing|turn|convert|build|give|bna|bnao|bnado|bna\s*do|bna\s*ka\s*do|bna\s*kar\s*do|bana|banao|banado|bana\s*do|bana\s*ka\s*do|bana\s*kar\s*do|chahiye|chiya|chaiya)\b/i.test(
+      trimmed
+    );
+
+  if (mentionsSongWord && mentionsCreateVerb) {
+    return true;
+  }
+  if (
+    /\b(make\s+this\s+song|make\s+it\s+a\s+song|sing\s+these\s+lyrics|turn\s+this\s+into\s+a?\s*song|is\s+(ka|ko|lyrics\s+ka)\s+song|suno\s+ai)\b/i.test(
+      trimmed
+    )
   ) {
     return true;
   }
@@ -1121,6 +1193,198 @@ function GeneratedVideoCard({
   );
 }
 
+function GeneratedMusicCard({
+  audio,
+  pack,
+  index,
+  disabled,
+  onMakeSong,
+  onRemix,
+  onRegenerate,
+}: {
+  audio?: string;
+  pack: MusicPack;
+  index: number;
+  disabled?: boolean;
+  onMakeSong: (pack: MusicPack) => void;
+  onRemix: (pack: MusicPack) => void;
+  onRegenerate: () => void;
+}) {
+  const [showLyrics, setShowLyrics] = useState(!audio);
+  const [copiedLyrics, setCopiedLyrics] = useState(false);
+  const [copiedTags, setCopiedTags] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [synthAudioUrl, setSynthAudioUrl] = useState<string | null>(null);
+  const [synthLoading, setSynthLoading] = useState(false);
+
+  const activeAudio = audio || synthAudioUrl || "";
+  const safeAudioHref = activeAudio
+    ? sanitizeClientUrl(activeAudio, { allowBlob: true })
+    : "";
+  const safeCover = pack.coverImage
+    ? sanitizeClientUrl(pack.coverImage)
+    : "";
+  const isLyricsOnly = !activeAudio && pack.provider === undefined && !pack.coverImage;
+
+  return (
+    <div className="suno-card">
+      <div className="suno-header">
+        <div className={`suno-cover-wrap ${isPlaying ? "playing" : ""}`}>
+          {safeCover && safeCover !== "#" ? (
+            <img src={safeCover} alt={pack.title} className="suno-cover-img" />
+          ) : (
+            <div className="suno-cover-fallback">
+              <span>{pack.instrumental ? "🎹" : "🎵"}</span>
+            </div>
+          )}
+          <div className="suno-eq-bars" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+            <span />
+          </div>
+        </div>
+
+        <div className="suno-meta">
+          <div className="suno-badge-row">
+            <span className="mcq-tag">
+              {activeAudio ? "🎵 SUNO STUDIO · SONG" : "✍ SUNO STUDIO · LYRICS"}
+            </span>
+            <span className="suno-tag-pill">{pack.genre}</span>
+            <span className="suno-tag-pill">{pack.bpm} BPM</span>
+            <span className="suno-tag-pill">{pack.language}</span>
+          </div>
+          <h4 className="suno-title">{pack.title}</h4>
+          <p className="suno-style-tags">{pack.styleTags}</p>
+        </div>
+      </div>
+
+      {safeAudioHref && safeAudioHref !== "#" ? (
+        <div className="suno-player-wrap">
+          <audio
+            controls
+            preload="metadata"
+            src={safeAudioHref}
+            className="suno-audio-el"
+            onPlay={() => setIsPlaying(true)}
+            onPause={() => setIsPlaying(false)}
+            onEnded={() => setIsPlaying(false)}
+          />
+        </div>
+      ) : !isLyricsOnly ? (
+        <div className="suno-fallback-box">
+          <span>
+            Cloud vocal/music GPUs are queued right now — render an instant
+            backing beat or retry AI vocals:
+          </span>
+          <button
+            type="button"
+            className="download-image-btn"
+            disabled={synthLoading}
+            onClick={async () => {
+              setSynthLoading(true);
+              try {
+                const url = await renderSynthBackingTrack({
+                  bpm: pack.bpm,
+                  mood: pack.mood,
+                  durationSec: Math.min(30, pack.duration || 22),
+                });
+                setSynthAudioUrl(url);
+              } finally {
+                setSynthLoading(false);
+              }
+            }}
+          >
+            {synthLoading ? "⏳ Rendering Beat..." : "🎹 Play Beat Synth"}
+          </button>
+        </div>
+      ) : null}
+
+      <div className="suno-action-row">
+        {!audio && (
+          <button
+            type="button"
+            className="suno-make-btn"
+            disabled={disabled}
+            onClick={() => onMakeSong(pack)}
+          >
+            🎵 Make This Song
+          </button>
+        )}
+        {safeAudioHref && safeAudioHref !== "#" && (
+          <a
+            href={safeAudioHref}
+            download={`${pack.title.replace(/[^a-z0-9-_]+/gi, "-").toLowerCase() || `astrion-song-${index + 1}`}.${safeAudioHref.startsWith("blob:") || safeAudioHref.includes("wav") ? "wav" : "mp3"}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="download-image-btn"
+          >
+            ↓ Download Song
+          </a>
+        )}
+        <button
+          type="button"
+          className="download-image-btn"
+          onClick={() => setShowLyrics((v) => !v)}
+        >
+          {showLyrics ? "Hide Lyrics" : "📜 View Lyrics"}
+        </button>
+        <button
+          type="button"
+          className="download-image-btn"
+          disabled={disabled}
+          onClick={() => onRemix(pack)}
+        >
+          🎛 Remix Style
+        </button>
+        <button
+          type="button"
+          className="download-image-btn"
+          disabled={disabled}
+          onClick={onRegenerate}
+        >
+          ↻ Regenerate
+        </button>
+      </div>
+
+      {showLyrics && (
+        <div className="suno-lyrics-box">
+          <div className="suno-lyrics-head">
+            <span>
+              <strong>Lyrics &amp; Structure</strong> · {pack.mood}
+            </span>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                type="button"
+                className="admin-mini-btn"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(pack.styleTags);
+                  setCopiedTags(true);
+                  setTimeout(() => setCopiedTags(false), 1500);
+                }}
+              >
+                {copiedTags ? "Tags Copied ✓" : "Copy Style"}
+              </button>
+              <button
+                type="button"
+                className="admin-mini-btn"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(pack.lyrics);
+                  setCopiedLyrics(true);
+                  setTimeout(() => setCopiedLyrics(false), 1500);
+                }}
+              >
+                {copiedLyrics ? "Lyrics Copied ✓" : "Copy Lyrics"}
+              </button>
+            </div>
+          </div>
+          <pre className="suno-lyrics-text">{pack.lyrics}</pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
 async function getFreshAccessToken(
   supabaseClient: ReturnType<typeof createClient>,
   forceRefresh = false
@@ -1222,8 +1486,13 @@ export default function Home() {
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [attachedDoc, setAttachedDoc] = useState<AttachedDoc | null>(null);
   const [composerMode, setComposerMode] = useState<
-    "auto" | "video" | "image" | "edit" | "mcqs"
+    "auto" | "music" | "lyrics" | "video" | "image" | "edit" | "mcqs"
   >("auto");
+  const [musicStyle, setMusicStyle] = useState("");
+  const [musicDuration, setMusicDuration] = useState<number>(35);
+  const [musicInstrumental, setMusicInstrumental] = useState(false);
+  const [musicCustomLyrics, setMusicCustomLyrics] = useState("");
+  const [showCustomLyricsInput, setShowCustomLyricsInput] = useState(false);
   const [editorImageUrl, setEditorImageUrl] = useState<string | null>(null);
   const [videoRatio, setVideoRatio] = useState<"16:9" | "9:16" | "1:1">("9:16");
   const [videoDuration, setVideoDuration] = useState<number>(5);
@@ -1246,7 +1515,7 @@ export default function Home() {
   const [dragging, setDragging] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingKind, setLoadingKind] = useState<
-    "chat" | "mcqs" | "image" | "edit" | "video"
+    "chat" | "mcqs" | "image" | "edit" | "video" | "music" | "lyrics"
   >("chat");
   const [streaming, setStreaming] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -1652,6 +1921,110 @@ export default function Home() {
 
   function fetchWithFreshAuth(url: string, init: RequestInit): Promise<Response> {
     return fetchWithFreshAuthFromClient(supabase, url, init);
+  }
+
+  // Generate Suno-style Song Lyrics or a Full AI Song with vocals & instruments via /api/music.
+  async function generateMusic(
+    text?: string,
+    mode: "song" | "lyrics" = "song",
+    overrides?: {
+      lyrics?: string;
+      style?: string;
+      instrumental?: boolean;
+      duration?: number;
+    }
+  ) {
+    const prompt = (text ?? input).trim();
+    const chosenLyrics = (overrides?.lyrics ?? musicCustomLyrics).trim();
+    const chosenStyle = (overrides?.style ?? musicStyle).trim();
+    const chosenInstrumental = overrides?.instrumental ?? musicInstrumental;
+    const chosenDur = overrides?.duration ?? musicDuration;
+
+    if ((!prompt && !chosenLyrics && !chosenStyle) || loading || !user) return;
+
+    setInput("");
+    setAttachedImage(null);
+    setAttachedDoc(null);
+    setComposerMode("auto");
+    setPlusMenuOpen(false);
+
+    const userTag = mode === "lyrics" ? "[Lyrics]" : "[Music]";
+    const displayLabel =
+      prompt ||
+      (chosenLyrics ? "Turn custom lyrics into a full song" : chosenStyle);
+
+    setMessages((previous) => [
+      ...previous,
+      { role: "user", content: `${userTag} ${displayLabel}` },
+    ]);
+    setLoadingKind(mode === "lyrics" ? "lyrics" : "music");
+    setLoading(true);
+    setStreaming(false);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const response = await fetchWithFreshAuth("/api/music", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          mode,
+          prompt: prompt || displayLabel,
+          style: chosenStyle,
+          lyrics: chosenLyrics,
+          instrumental: chosenInstrumental,
+          duration: chosenDur,
+          chatId: currentChat,
+        }),
+      });
+
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || "Music generation failed.");
+      }
+
+      const savedId = result.chatId as string;
+      const pack = result.musicPack as MusicPack;
+      setCurrentChat(savedId);
+      setMusicCustomLyrics("");
+      setShowCustomLyricsInput(false);
+
+      setMessages((previous) => [
+        ...previous,
+        {
+          role: "assistant",
+          content:
+            result.summary ||
+            (mode === "lyrics"
+              ? `✍ Lyrics ready for "${pack?.title || "New Song"}"`
+              : `🎵 "${pack?.title || "New Song"}" ready!`),
+          ...(result.audio ? { audio: result.audio } : {}),
+          musicPack: pack,
+        },
+      ]);
+      updateSidebarOptimistic(
+        savedId,
+        `${mode === "lyrics" ? "✍" : "🎵"} ${(pack?.title || displayLabel).slice(0, 62)}`
+      );
+    } catch (error: unknown) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        return;
+      }
+      const msg =
+        error instanceof Error ? error.message : "Music Studio failed.";
+      setMessages((previous) => [
+        ...previous,
+        {
+          role: "assistant",
+          content: "Sorry, could not generate music: " + msg,
+        },
+      ]);
+    } finally {
+      abortRef.current = null;
+      setLoading(false);
+    }
   }
 
   // Generate an interactive Live MCQs Quiz via /api/mcqs.
@@ -2425,7 +2798,26 @@ export default function Home() {
     for (let i = assistantIndex - 1; i >= 0; i--) {
       const prev = messages[i];
       if (prev.role === "user") {
-        if (/^(?:\[MCQs\]\s*)+/i.test(prev.content)) {
+        if (/^(?:\[Lyrics\]\s*)+/i.test(prev.content)) {
+          void generateMusic(
+            prev.content.replace(/^(?:\[Lyrics\]\s*)+/gi, "").trim(),
+            "lyrics"
+          );
+        } else if (/^(?:\[(?:Music|Song)\]\s*)+/i.test(prev.content)) {
+          const targetMsg = messages[assistantIndex];
+          void generateMusic(
+            prev.content.replace(/^(?:\[(?:Music|Song)\]\s*)+/gi, "").trim(),
+            "song",
+            targetMsg?.musicPack
+              ? {
+                  lyrics: targetMsg.musicPack.lyrics,
+                  style: targetMsg.musicPack.styleTags,
+                  instrumental: targetMsg.musicPack.instrumental,
+                  duration: targetMsg.musicPack.duration,
+                }
+              : undefined
+          );
+        } else if (/^(?:\[MCQs\]\s*)+/i.test(prev.content)) {
           void generateMcqs(
             prev.content.replace(/^(?:\[MCQs\]\s*)+/gi, "").trim(),
             prev.image ?? null,
@@ -2469,6 +2861,27 @@ export default function Home() {
     if ((!prompt && !attachedImage && !attachedDoc) || loading || !user) return;
 
     setPlusMenuOpen(false);
+
+    if (
+      composerMode === "lyrics" ||
+      (!attachedImage &&
+        !attachedDoc &&
+        !isMusicIntent(prompt) &&
+        isLyricsIntent(prompt))
+    ) {
+      setComposerMode("auto");
+      void generateMusic(prompt, "lyrics");
+      return;
+    }
+
+    if (
+      composerMode === "music" ||
+      (!attachedImage && !attachedDoc && isMusicIntent(prompt))
+    ) {
+      setComposerMode("auto");
+      void generateMusic(prompt, "song");
+      return;
+    }
 
     if (composerMode === "mcqs" || isMcqIntent(prompt)) {
       setComposerMode("auto");
@@ -2673,14 +3086,77 @@ export default function Home() {
           {composerMode !== "auto" && (
             <div className="attached-preview mode-chip">
               <span>
-                {composerMode === "video"
-                  ? "🎬 AI Video"
-                  : composerMode === "image"
-                    ? "🎨 Create Image"
-                    : composerMode === "edit"
-                      ? "🪄 Edit Image"
-                      : "☑ Live MCQs"}
+                {composerMode === "music"
+                  ? "🎵 Suno Song Studio"
+                  : composerMode === "lyrics"
+                    ? "✍ Make Lyrics"
+                    : composerMode === "video"
+                      ? "🎬 AI Video"
+                      : composerMode === "image"
+                        ? "🎨 Create Image"
+                        : composerMode === "edit"
+                          ? "🪄 Edit Image"
+                          : "☑ Live MCQs"}
               </span>
+              {(composerMode === "music" || composerMode === "lyrics") && (
+                <div className="mini-ratio-switch">
+                  {(
+                    [
+                      "Desi Pop",
+                      "Lo-Fi Chill",
+                      "Hip-Hop Rap",
+                      "Romantic Acoustic",
+                      "EDM / Phonk",
+                      "Rock",
+                    ] as const
+                  ).map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      className={`mini-ratio-btn ${musicStyle === g ? "active" : ""}`}
+                      onClick={() => setMusicStyle(musicStyle === g ? "" : g)}
+                    >
+                      {g}
+                    </button>
+                  ))}
+                  {composerMode === "music" && (
+                    <>
+                      <button
+                        type="button"
+                        className={`mini-ratio-btn ${musicInstrumental ? "active" : ""}`}
+                        onClick={() => setMusicInstrumental((v) => !v)}
+                        title="Toggle Instrumental only vs Singing Vocals"
+                      >
+                        {musicInstrumental ? "🎹 Instrumental" : "🎤 Vocals"}
+                      </button>
+                      {([30, 45, 60] as const).map((sec) => (
+                        <button
+                          key={sec}
+                          type="button"
+                          className={`mini-ratio-btn ${musicDuration === sec ? "active" : ""}`}
+                          onClick={() => setMusicDuration(sec)}
+                        >
+                          {sec}s
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className={`mini-ratio-btn ${showCustomLyricsInput ? "active" : ""}`}
+                        onClick={() => setShowCustomLyricsInput((v) => !v)}
+                      >
+                        {showCustomLyricsInput ? "Hide Custom Lyrics" : "+ Custom Lyrics"}
+                      </button>
+                      <button
+                        type="button"
+                        className="mini-ratio-btn"
+                        onClick={() => setComposerMode("lyrics")}
+                      >
+                        ✍ Make Lyrics First
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
               {composerMode === "edit" && !attachedImage && (
                 <button
                   type="button"
@@ -2793,6 +3269,17 @@ export default function Home() {
         </div>
       )}
 
+      {composerMode === "music" && showCustomLyricsInput && (
+        <textarea
+          className="suno-custom-lyrics"
+          value={musicCustomLyrics}
+          onChange={(e) => setMusicCustomLyrics(e.target.value)}
+          placeholder="Paste or write your custom lyrics here ([Verse 1], [Chorus]...) — then describe vibe/music style below and press Send!"
+          rows={3}
+          maxLength={4000}
+        />
+      )}
+
       <textarea
         ref={textareaRef}
         value={input}
@@ -2809,17 +3296,21 @@ export default function Home() {
           }
         }}
         placeholder={
-          composerMode === "video"
-            ? "Describe your AI video (e.g. Sheru Bhai on bike, Gojo anime fight)..."
-            : composerMode === "image"
-              ? "Describe the image you want to create..."
-              : composerMode === "edit"
-                ? "Describe what to edit (e.g. change background to beach, add sunglasses)..."
-                : composerMode === "mcqs"
-                  ? "Enter topic or attach notes for Live MCQs test..."
-                  : attachedImage
-                    ? "Ask about this image or describe how to edit it..."
-                    : "Ask anything"
+          composerMode === "music"
+            ? "Describe your song (e.g. Emotional Urdu lofi song about midnight rain, or 'make this song')..."
+            : composerMode === "lyrics"
+              ? "What song lyrics should I write? (e.g. Punjabi hype rap, sad acoustic ballad)..."
+              : composerMode === "video"
+                ? "Describe your AI video (e.g. Sheru Bhai on bike, Gojo anime fight)..."
+                : composerMode === "image"
+                  ? "Describe the image you want to create..."
+                  : composerMode === "edit"
+                    ? "Describe what to edit (e.g. change background to beach, add sunglasses)..."
+                    : composerMode === "mcqs"
+                      ? "Enter topic or attach notes for Live MCQs test..."
+                      : attachedImage
+                        ? "Ask about this image or describe how to edit it..."
+                        : "Ask anything — or say 'make this song' / 'make lyrics'..."
         }
         rows={1}
         maxLength={12000}
@@ -2913,6 +3404,33 @@ export default function Home() {
               >
                 <span className="plus-item-icon">🪄</span>
                 <span>Edit image</span>
+              </button>
+              <button
+                type="button"
+                className={`plus-popover-item ${composerMode === "music" ? "active" : ""}`}
+                role="menuitem"
+                onClick={() => {
+                  setComposerMode("music");
+                  setPlusMenuOpen(false);
+                  textareaRef.current?.focus();
+                }}
+              >
+                <span className="plus-item-icon">🎵</span>
+                <span>Make Song (Suno AI)</span>
+                <span className="plus-price-pill pro">FREE</span>
+              </button>
+              <button
+                type="button"
+                className={`plus-popover-item ${composerMode === "lyrics" ? "active" : ""}`}
+                role="menuitem"
+                onClick={() => {
+                  setComposerMode("lyrics");
+                  setPlusMenuOpen(false);
+                  textareaRef.current?.focus();
+                }}
+              >
+                <span className="plus-item-icon">✍</span>
+                <span>Make Lyrics</span>
               </button>
               <button
                 type="button"
@@ -3266,6 +3784,48 @@ export default function Home() {
           <section className="chatgpt-welcome">
             <h1>What can I help with?</h1>
             <div className="chatgpt-welcome-composer">{composerForm}</div>
+            <div className="suno-quick-bar">
+              <button
+                type="button"
+                className="suno-quick-pill"
+                onClick={() => {
+                  setComposerMode("music");
+                  textareaRef.current?.focus();
+                }}
+              >
+                🎵 Make Song (Suno AI)
+              </button>
+              <button
+                type="button"
+                className="suno-quick-pill"
+                onClick={() => {
+                  setComposerMode("lyrics");
+                  textareaRef.current?.focus();
+                }}
+              >
+                ✍ Make Lyrics
+              </button>
+              <button
+                type="button"
+                className="suno-quick-pill"
+                onClick={() => {
+                  setComposerMode("image");
+                  textareaRef.current?.focus();
+                }}
+              >
+                🎨 Create Image
+              </button>
+              <button
+                type="button"
+                className="suno-quick-pill"
+                onClick={() => {
+                  setComposerMode("mcqs");
+                  textareaRef.current?.focus();
+                }}
+              >
+                ☑ Live MCQs
+              </button>
+            </div>
             <div className="welcome-complaint-area">
               <ComplaintBox supabase={supabase} userEmail={user.email} />
             </div>
@@ -3339,6 +3899,37 @@ export default function Home() {
                         onRegenerate={() => regenerateFromMessage(index)}
                       />
                     )}
+                    {message.role === "assistant" && message.musicPack && (
+                      <GeneratedMusicCard
+                        audio={message.audio}
+                        pack={message.musicPack}
+                        index={index}
+                        disabled={loading}
+                        onMakeSong={(targetPack) =>
+                          void generateMusic(
+                            `Make this song: ${targetPack.title}`,
+                            "song",
+                            {
+                              lyrics: targetPack.lyrics,
+                              style: targetPack.styleTags,
+                              instrumental: targetPack.instrumental,
+                              duration: targetPack.duration,
+                            }
+                          )
+                        }
+                        onRemix={(targetPack) => {
+                          setComposerMode("music");
+                          setMusicStyle(targetPack.genre);
+                          setMusicInstrumental(targetPack.instrumental);
+                          setMusicDuration(targetPack.duration || 35);
+                          setMusicCustomLyrics(targetPack.lyrics);
+                          setShowCustomLyricsInput(true);
+                          setInput(targetPack.styleTags);
+                          textareaRef.current?.focus();
+                        }}
+                        onRegenerate={() => regenerateFromMessage(index)}
+                      />
+                    )}
                     {message.role === "assistant" &&
                       (message.video ||
                         message.keyframe ||
@@ -3394,15 +3985,19 @@ export default function Home() {
               {loading && !streaming && (
                 <div className="thinking">
                   <span className="thinking-dot" />
-                  {loadingKind === "mcqs"
-                    ? "Building your live MCQs test..."
-                    : loadingKind === "video"
-                      ? videoProgressText || "Creating AI video & Google Flow scenes..."
-                      : loadingKind === "edit"
-                        ? "Editing image..."
-                        : loadingKind === "image"
-                          ? "Creating image..."
-                          : "Thinking..."}
+                  {loadingKind === "music"
+                    ? "Producing Suno-style song, vocals & album cover..."
+                    : loadingKind === "lyrics"
+                      ? "Writing Suno song lyrics & style tags..."
+                      : loadingKind === "mcqs"
+                        ? "Building your live MCQs test..."
+                        : loadingKind === "video"
+                          ? videoProgressText || "Creating AI video & Google Flow scenes..."
+                          : loadingKind === "edit"
+                            ? "Editing image..."
+                            : loadingKind === "image"
+                              ? "Creating image..."
+                              : "Thinking..."}
                 </div>
               )}
 
