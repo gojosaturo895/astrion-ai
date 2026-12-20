@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { GoogleGenAI } from "@google/genai";
 import { persistDataUrlToStorage } from "@/lib/media-storage";
+import { readTokenStateFromMeta, SONG_TOKEN_COST } from "@/lib/music-tokens";
 import {
+  checkMemoryRateLimit,
   escapePromptDelimiters,
   isUserAccountBanned,
   isValidUuid,
@@ -14,7 +16,7 @@ import {
 
 export const maxDuration = 120;
 
-export type MusicPack = {
+type MusicPack = {
   title: string;
   genre: string;
   mood: string;
@@ -741,6 +743,88 @@ async function generateWithMusicGenSpace(
   return null;
 }
 
+export async function GET(request: NextRequest) {
+  try {
+    const authorization = request.headers.get("authorization");
+    const token = authorization?.startsWith("Bearer ")
+      ? authorization.slice(7)
+      : "";
+    if (!token) {
+      return errorResponse("Please sign in first.", 401);
+    }
+
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+    if (!url || !publishableKey) {
+      return errorResponse("Database configuration is missing.", 500);
+    }
+
+    const supabase = createClient(url, publishableKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: { headers: { Authorization: `Bearer ${token}` } },
+    });
+
+    const { data: authData, error: authError } =
+      await supabase.auth.getUser(token);
+    if (authError || !authData.user) {
+      return errorResponse("Invalid or expired session.", 401);
+    }
+    if (isUserAccountBanned(authData.user)) {
+      return errorResponse("This account has been suspended.", 403);
+    }
+
+    const rl = checkMemoryRateLimit(`music-list:${authData.user.id}`, 40, 60_000);
+    if (!rl.allowed) {
+      return errorResponse("Too many requests. Please slow down.", 429);
+    }
+
+    const { data: rows, error: listErr } = await supabase
+      .from("conversations")
+      .select("id, title, messages, updated_at")
+      .eq("user_id", authData.user.id)
+      .order("updated_at", { ascending: false })
+      .limit(30);
+
+    if (listErr) {
+      console.error("Load music library error:", listErr);
+      return errorResponse("Could not load music library.", 500);
+    }
+
+    const tracks: Array<{
+      id: string;
+      chatId: string;
+      audio?: string;
+      musicPack: MusicPack;
+      summary: string;
+      updatedAt: string;
+    }> = [];
+
+    for (const row of rows || []) {
+      const msgs = Array.isArray(row.messages) ? (row.messages as Message[]) : [];
+      for (let i = msgs.length - 1; i >= 0; i -= 1) {
+        const msg = msgs[i];
+        if (msg.role === "assistant" && msg.musicPack) {
+          tracks.push({
+            id: `${row.id}-${i}`,
+            chatId: row.id,
+            ...(msg.audio ? { audio: msg.audio } : {}),
+            musicPack: msg.musicPack,
+            summary: msg.content,
+            updatedAt: row.updated_at,
+          });
+        }
+      }
+    }
+
+    return NextResponse.json({
+      tracks: tracks.slice(0, 40),
+    });
+  } catch (err) {
+    console.error("Music library GET error:", err);
+    return errorResponse("Could not load music library.", 500);
+  }
+}
+
 export async function POST(request: NextRequest) {
   try {
     const authorization = request.headers.get("authorization");
@@ -869,6 +953,46 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    const serviceKey =
+      process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
+    const supabaseAdmin =
+      mode === "song" && serviceKey
+        ? createClient(url, serviceKey, {
+            auth: { persistSession: false, autoRefreshToken: false },
+          })
+        : null;
+
+    let walletMeta: Record<string, unknown> = {};
+    let currentTokens = 0;
+
+    if (mode === "song") {
+      if (!supabaseAdmin) {
+        return errorResponse("Token billing service is not configured.", 500);
+      }
+      const { data: freshUserData, error: freshErr } =
+        await supabaseAdmin.auth.admin.getUserById(authData.user.id);
+      if (freshErr || !freshUserData.user) {
+        return errorResponse("Could not verify your token balance.", 500);
+      }
+      walletMeta = (freshUserData.user.app_metadata || {}) as Record<
+        string,
+        unknown
+      >;
+      const walletState = readTokenStateFromMeta(walletMeta);
+      currentTokens = walletState.tokens;
+      if (currentTokens < SONG_TOKEN_COST) {
+        return NextResponse.json(
+          {
+            error: `You need ${SONG_TOKEN_COST} tokens to generate a song (you have ${currentTokens}). Click "Claim 150 Tokens" at the top!`,
+            code: "INSUFFICIENT_TOKENS",
+            tokens: currentTokens,
+            required: SONG_TOKEN_COST,
+          },
+          { status: 402 }
+        );
+      }
+    }
+
     const geminiKey = process.env.GEMINI_API_KEY || "";
     const pollinationsKey = process.env.POLLINATIONS_API_KEY || "";
     const hfToken = process.env.HF_TOKEN || "";
@@ -885,7 +1009,7 @@ export async function POST(request: NextRequest) {
     );
 
     if (mode === "lyrics") {
-      const assistantText = `✍ Lyrics ready for **"${pack.title}"** (${pack.genre} · ${pack.bpm} BPM). Click **Make This Song** below to produce the full Suno-style track!`;
+      const assistantText = `✍ Lyrics ready for **"${pack.title}"** (${pack.genre} · ${pack.bpm} BPM). Click **Make This Song (50 Tokens)** below to produce the full Suno-style track!`;
       const userLabel = `[Lyrics] ${rawPrompt || styleInput || pack.title}`;
       const newHistory: Message[] = [
         ...history,
@@ -934,6 +1058,26 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    // Deduct 50 tokens for song generation; automatically refund if all cloud audio engines fail.
+    let tokensRemaining = currentTokens;
+    let tokensSpent = 0;
+    if (supabaseAdmin) {
+      const deducted = Math.max(0, currentTokens - SONG_TOKEN_COST);
+      const { error: deductErr } =
+        await supabaseAdmin.auth.admin.updateUserById(authData.user.id, {
+          app_metadata: {
+            ...walletMeta,
+            music_tokens: deducted,
+          },
+        });
+      if (deductErr) {
+        console.error("Failed to deduct music tokens:", deductErr);
+        return errorResponse("Could not process 50 token charge.", 500);
+      }
+      tokensRemaining = deducted;
+      tokensSpent = SONG_TOKEN_COST;
+    }
+
     // Song generation: run cover art + multi-provider audio synthesis in parallel.
     const coverPromise = generateAlbumCover(
       pack.coverPrompt,
@@ -973,9 +1117,24 @@ export async function POST(request: NextRequest) {
         )
       : null;
 
+    // Refund 50 tokens fairly if all audio synthesis servers were unavailable.
+    if (!storedAudio && supabaseAdmin && tokensSpent > 0) {
+      const { error: refundErr } =
+        await supabaseAdmin.auth.admin.updateUserById(authData.user.id, {
+          app_metadata: {
+            ...walletMeta,
+            music_tokens: currentTokens,
+          },
+        });
+      if (!refundErr) {
+        tokensRemaining = currentTokens;
+        tokensSpent = 0;
+      }
+    }
+
     const assistantText = storedAudio
-      ? `🎵 **"${pack.title}"** (${pack.genre} · ${pack.mood} · ${pack.bpm} BPM) is ready!`
-      : `🎵 Created Suno Song Studio pack for **"${pack.title}"** (${pack.genre} · ${pack.bpm} BPM). Cloud vocal engines are busy right now — tap **Play Beat Synth** or **Retry Song Audio** on the card!`;
+      ? `🎵 **"${pack.title}"** (${pack.genre} · ${pack.mood} · ${pack.bpm} BPM) is ready! (-${SONG_TOKEN_COST} tokens)`
+      : `🎵 Created Suno Song Studio pack for **"${pack.title}"** (${pack.genre} · ${pack.bpm} BPM). Cloud vocal engines are busy right now — your 50 tokens were refunded, and you can play the instant Beat Synth or Retry!`;
 
     const userLabel = `[Music] ${rawPrompt || styleInput || pack.title}`;
     const newHistory: Message[] = [
@@ -1029,6 +1188,8 @@ export async function POST(request: NextRequest) {
       musicPack: pack,
       summary: assistantText,
       provider: generatedAudio?.provider || "suno-pack-only",
+      tokensRemaining,
+      tokensSpent,
     });
   } catch (err) {
     if (err instanceof RequestValidationError) {
