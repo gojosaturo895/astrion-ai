@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
+import { AstrionLogo } from "@/components/AstrionLogo";
 
 type Message = {
   role: "user" | "assistant";
@@ -464,7 +465,10 @@ export default function AdminPage() {
     return (
       <main className="admin-page">
         <div className="admin-card">
-          <div className="brand-logo">✦ ASTRION ADMIN</div>
+          <div className="brand-logo">
+            <AstrionLogo size={32} />
+            ASTRION ADMIN
+          </div>
           <p className="muted" style={{ margin: "16px 0 24px" }}>
             Please sign in with your admin account first.
           </p>
@@ -481,7 +485,8 @@ export default function AdminPage() {
       <header className="admin-header">
         <div>
           <div className="admin-title">
-            <span>✦</span> ASTRION Admin Panel
+            <AstrionLogo size={26} />
+            ASTRION Admin Panel
           </div>
           <p className="admin-sub">Signed in as {user.email}</p>
         </div>

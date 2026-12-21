@@ -13,6 +13,7 @@ import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 import ImageEditorModal from "@/components/ImageEditorModal";
 import ComplaintBox from "@/components/ComplaintBox";
+import { AstrionLogo } from "@/components/AstrionLogo";
 import {
   mergeVideoClipsWithAudio,
   renderMotionVideoFromKeyframes,
@@ -3091,7 +3092,10 @@ export default function Home() {
     return (
       <main className="auth-page">
         <div className="auth-card">
-          <div className="brand-logo">✦ ASTRION</div>
+          <div className="brand-logo">
+            <AstrionLogo size={32} />
+            ASTRION
+          </div>
           <p className="auth-subtitle">Intelligence without limits.</p>
           <h1>{register ? "Create your account" : "Welcome back"}</h1>
           <p className="muted">
@@ -3734,7 +3738,8 @@ export default function Home() {
 
       <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
         <div className="brand">
-          <span>✦</span> ASTRION
+          <AstrionLogo size={28} />
+          ASTRION
         </div>
 
         <button type="button" className="new-chat" onClick={newChat}>
@@ -3793,7 +3798,7 @@ export default function Home() {
                 }
               }}
             >
-              {effectiveVideoPro ? "✦ Video Pro ($10/mo)" : "Upgrade Video · $10/mo"}
+              {effectiveVideoPro ? "⚡ Video Pro ($10/mo)" : "Upgrade Video · $10/mo"}
             </button>
           </div>
           <button type="button" onClick={logout} className="logout-button">
@@ -3828,7 +3833,10 @@ export default function Home() {
           >
             ☰
           </button>
-          <div className="topbar-brand">ASTRION AI</div>
+          <div className="topbar-brand">
+            <AstrionLogo size={22} />
+            ASTRION AI
+          </div>
 
           <div className="topbar-right-group">
             <div className="token-wallet-bar">
@@ -4171,7 +4179,9 @@ export default function Home() {
                     }`}
                 >
                   {message.role === "assistant" && (
-                    <div className="message-icon">✦</div>
+                    <div className="message-icon">
+                      <AstrionLogo size={18} variant="mark" />
+                    </div>
                   )}
                   <div className="message-body">
                     {message.role === "user" && message.image && (

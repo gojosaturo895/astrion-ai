@@ -1,14 +1,27 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="astrion-a-grad" x1="14" y1="10" x2="50" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e0d7ff" />
+      <stop offset="50%" stop-color="#8775ff" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+    <linearGradient id="astrion-orbit-grad" x1="8" y1="40" x2="56" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.95" />
+      <stop offset="55%" stop-color="#a78bfa" />
+      <stop offset="100%" stop-color="#f472b6" stop-opacity="0.9" />
+    </linearGradient>
+  </defs>
   <rect width="64" height="64" rx="16" fill="#0d1220" />
   <rect x="1.5" y="1.5" width="61" height="61" rx="14.5" stroke="#263047" stroke-width="3" />
   <path
-    d="M32 10L37.2 26.8L54 32L37.2 37.2L32 54L26.8 37.2L10 32L26.8 26.8L32 10Z"
-    fill="url(#astrion-grad)"
+    d="M32 11L49.5 50.5H41.4L32 28.4L22.6 50.5H14.5L32 11Z"
+    fill="url(#astrion-a-grad)"
   />
-  <defs>
-    <linearGradient id="astrion-grad" x1="10" y1="10" x2="54" y2="54" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#aa9eff" />
-      <stop offset="1" stop-color="#8775ff" />
-    </linearGradient>
-  </defs>
+  <path
+    d="M11 39.5C19.5 32.5 34.5 29.8 53 33.2"
+    stroke="url(#astrion-orbit-grad)"
+    stroke-width="3.6"
+    stroke-linecap="round"
+  />
+  <circle cx="48.5" cy="19.5" r="3.2" fill="#38bdf8" />
 </svg>

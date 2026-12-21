@@ -63,6 +63,10 @@ button:disabled {
 }
 
 .brand-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
   color: #aa9eff;
   font-size: 27px;
   font-weight: 800;
@@ -302,6 +306,9 @@ button:disabled {
 }
 
 .topbar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 1px;
