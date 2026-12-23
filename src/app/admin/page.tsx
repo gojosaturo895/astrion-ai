@@ -28,6 +28,8 @@ type AdminUser = {
   recentRequests: number;
   lastRequestAt: string | null;
   videoPro: boolean;
+  astrionPlan?: "free" | "plus" | "pro";
+  canWebsite?: boolean;
   videoProAdmin?: boolean;
   videoProExpiresAt: string | null;
   musicTokens?: number;
@@ -388,7 +390,7 @@ export default function AdminPage() {
 
   async function runUserAction(
     target: AdminUser,
-    action: "approve" | "make_pro" | "approve_and_pro" | "revoke_pro"
+    action: "approve" | "make_plus" | "make_pro" | "approve_and_pro" | "revoke_pro"
   ) {
     setTogglingUserId(target.id);
     setError("");
@@ -419,7 +421,13 @@ export default function AdminPage() {
               adminApproved: Boolean(result.adminApproved),
               approvedAt: result.approvedAt || u.approvedAt || null,
               videoPro: Boolean(result.videoPro),
+              astrionPlan: result.astrionPlan || u.astrionPlan,
+              canWebsite: Boolean(result.canWebsite),
               videoProExpiresAt: result.expiresAt || null,
+              musicTokens:
+                result.musicTokens !== undefined
+                  ? Number(result.musicTokens)
+                  : u.musicTokens,
             }
           : u
       );
@@ -440,11 +448,13 @@ export default function AdminPage() {
       const actionLabel =
         action === "approve"
           ? `Approved ${target.email}`
-          : action === "approve_and_pro"
-            ? `Approved & activated Pro for ${target.email}`
-            : action === "make_pro"
-              ? `Activated Pro for ${target.email}`
-              : `Revoked Pro for ${target.email}`;
+          : action === "make_plus"
+            ? `Activated ASTRION Plus (+500 🪙) for ${target.email}`
+            : action === "approve_and_pro"
+              ? `Approved & activated ASTRION Pro (+1000 🪙) for ${target.email}`
+              : action === "make_pro"
+                ? `Activated ASTRION Pro (+1000 🪙) for ${target.email}`
+                : `Revoked paid plan for ${target.email}`;
       setActionNotice(actionLabel);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Could not update user.");
@@ -688,15 +698,17 @@ export default function AdminPage() {
                           <span className={`admin-badge ${u.videoPro ? "ok" : "pending"}`}>
                             {u.videoProAdmin
                               ? "Admin (Free Pro)"
-                              : u.videoPro
-                                ? "⭐ Pro User"
-                                : "Free"}
+                              : u.astrionPlan === "pro" || u.canWebsite
+                                ? "👑 ASTRION Pro"
+                                : u.videoPro
+                                  ? "⚡ ASTRION Plus"
+                                  : "Free"}
                           </span>
                           {u.videoPro && !u.videoProAdmin && (
                             <span className="admin-user-sub">
                               {u.videoProExpiresAt
                                 ? `Expires: ${formatDate(u.videoProExpiresAt)}`
-                                : "Lifetime Pro"}
+                                : "Lifetime"}
                             </span>
                           )}
                         </div>
@@ -738,25 +750,40 @@ export default function AdminPage() {
                             </button>
                           )}
                           {!u.videoProAdmin && (
-                            <button
-                              type="button"
-                              className={`admin-mini-btn ${
-                                u.videoPro ? "active" : "pro"
-                              }`}
-                              disabled={busy}
-                              onClick={() =>
-                                void runUserAction(
-                                  u,
-                                  u.videoPro ? "revoke_pro" : "make_pro"
-                                )
-                              }
-                            >
-                              {busy
-                                ? "Updating..."
-                                : u.videoPro
-                                  ? "Revoke Pro"
-                                  : "⭐ Make Pro"}
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                className={`admin-mini-btn ${
+                                  u.astrionPlan === "plus" ? "active" : "pro"
+                                }`}
+                                disabled={busy}
+                                onClick={() => void runUserAction(u, "make_plus")}
+                              >
+                                {busy ? "..." : "⚡ Plus ($10)"}
+                              </button>
+                              <button
+                                type="button"
+                                className={`admin-mini-btn ${
+                                  u.astrionPlan === "pro" || u.canWebsite
+                                    ? "active"
+                                    : "pro"
+                                }`}
+                                disabled={busy}
+                                onClick={() => void runUserAction(u, "make_pro")}
+                              >
+                                {busy ? "..." : "👑 Pro ($20)"}
+                              </button>
+                              {u.videoPro && (
+                                <button
+                                  type="button"
+                                  className="admin-mini-btn"
+                                  disabled={busy}
+                                  onClick={() => void runUserAction(u, "revoke_pro")}
+                                >
+                                  Revoke
+                                </button>
+                              )}
+                            </>
                           )}
                           <button
                             type="button"

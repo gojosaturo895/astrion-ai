@@ -3456,6 +3456,70 @@ button:disabled {
   gap: 8px;
 }
 
+.pro-modal-card.plans-modal-card {
+  max-width: 780px;
+}
+
+.plans-modal-sub {
+  margin: 0 0 16px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.plans-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.plan-tier-card {
+  background: #0d1323;
+  border: 1px solid #2b3554;
+  border-radius: 16px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+}
+
+.plan-tier-card.featured {
+  background: linear-gradient(155deg, #131a31, #1c163d);
+  border-color: #6f5cff;
+  box-shadow: 0 14px 36px rgba(135, 117, 255, 0.16);
+}
+
+.plan-tier-card.current {
+  border-color: #48d6a0;
+}
+
+.plan-tier-card .pro-feature-list {
+  flex: 1;
+}
+
+.plan-tier-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.plan-active-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #252044;
+  border: 1px solid #6b5be6;
+  color: #dcd6ff;
+}
+
+@media (max-width: 700px) {
+  .plans-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .website-fullscreen-modal {
   position: fixed;
   inset: 0;

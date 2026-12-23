@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { isUserVideoPro } from "@/lib/billing";
+import {
+  getUserPlanStatus,
+  isUserVideoPro,
+  PLUS_MUSIC_TOKENS,
+  PRO_MUSIC_TOKENS,
+} from "@/lib/billing";
 import { MAX_GIFT_AMOUNT, MAX_TOKEN_CAP, readTokenStateFromMeta } from "@/lib/music-tokens";
 import {
   listComplaintRecords,
@@ -279,6 +284,8 @@ export async function GET(request: NextRequest) {
           recentRequests: rl?.request_count ?? 0,
           lastRequestAt: rl?.window_started_at ?? null,
           videoPro: videoPlan.isPro,
+          astrionPlan: videoPlan.plan,
+          canWebsite: videoPlan.canWebsite,
           videoProAdmin: videoPlan.isAdmin,
           videoProExpiresAt: videoPlan.expiresAt,
           musicTokens: tokenState.tokens,
@@ -379,6 +386,7 @@ export async function POST(request: NextRequest) {
     if (
       ![
         "approve",
+        "make_plus",
         "make_pro",
         "approve_and_pro",
         "revoke_pro",
@@ -397,6 +405,7 @@ export async function POST(request: NextRequest) {
 
     const currentMeta = existingUser.user.app_metadata || {};
     const shouldApprove = action === "approve" || action === "approve_and_pro";
+    const shouldEnablePlus = action === "make_plus";
     const shouldEnablePro = action === "make_pro" || action === "approve_and_pro";
     const shouldRevokePro = action === "revoke_pro";
     const isGiftTokens = action === "gift_tokens";
@@ -421,14 +430,29 @@ export async function POST(request: NextRequest) {
         ? currentMeta.video_plan_expires_at
         : null;
 
-    if (shouldEnablePro) {
+    if (shouldEnablePlus) {
       nextExpiresAt = lifetime
         ? null
         : new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+      nextMeta.astrion_plan = "plus";
       nextMeta.video_plan = "pro";
       nextMeta.video_plan_expires_at = nextExpiresAt;
+      const curTok = Number(currentMeta.music_tokens ?? 0);
+      const safeCur = Number.isFinite(curTok) && curTok >= 0 ? Math.floor(curTok) : 0;
+      nextMeta.music_tokens = Math.min(MAX_TOKEN_CAP, safeCur + PLUS_MUSIC_TOKENS);
+    } else if (shouldEnablePro) {
+      nextExpiresAt = lifetime
+        ? null
+        : new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+      nextMeta.astrion_plan = "pro";
+      nextMeta.video_plan = "pro";
+      nextMeta.video_plan_expires_at = nextExpiresAt;
+      const curTok = Number(currentMeta.music_tokens ?? 0);
+      const safeCur = Number.isFinite(curTok) && curTok >= 0 ? Math.floor(curTok) : 0;
+      nextMeta.music_tokens = Math.min(MAX_TOKEN_CAP, safeCur + PRO_MUSIC_TOKENS);
     } else if (shouldRevokePro) {
       nextExpiresAt = null;
+      nextMeta.astrion_plan = "free";
       nextMeta.video_plan = "free";
       nextMeta.video_plan_expires_at = null;
     } else if (isGiftTokens) {
@@ -471,7 +495,7 @@ export async function POST(request: NextRequest) {
     }
 
     const updatedUser = updatedData.user || existingUser.user;
-    const planAfter = isUserVideoPro({
+    const planAfter = getUserPlanStatus({
       email: updatedUser.email,
       app_metadata: nextMeta,
     });
@@ -492,7 +516,9 @@ export async function POST(request: NextRequest) {
       adminApproved: Boolean(nextMeta.account_approved),
       approvedAt:
         typeof nextMeta.approved_at === "string" ? nextMeta.approved_at : null,
-      videoPro: planAfter.isPro,
+      videoPro: planAfter.canVideo,
+      astrionPlan: planAfter.plan,
+      canWebsite: planAfter.canWebsite,
       expiresAt: planAfter.expiresAt,
       musicTokens: tokenAfter.tokens,
       infiniteTokens: tokenAfter.isInfinite,

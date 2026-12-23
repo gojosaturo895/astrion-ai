@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { isUserVideoPro, VIDEO_MONTHLY_PRICE_USD } from "@/lib/billing";
+import {
+  getUserPlanStatus,
+  PLUS_MONTHLY_PRICE_USD,
+  PLUS_MUSIC_TOKENS,
+  PRO_MONTHLY_PRICE_USD,
+  PRO_MUSIC_TOKENS,
+} from "@/lib/billing";
+import { MAX_TOKEN_CAP, readTokenStateFromMeta } from "@/lib/music-tokens";
 import {
   checkMemoryRateLimit,
   getTrustedAppOrigin,
@@ -66,12 +73,19 @@ export async function GET(request: NextRequest) {
       return errorResponse("Too many billing requests. Please wait.", 429);
     }
 
-    const status = isUserVideoPro(user);
+    const status = getUserPlanStatus(user);
     return NextResponse.json({
-      isVideoPro: status.isPro,
+      plan: status.plan,
+      canVideo: status.canVideo,
+      canWebsite: status.canWebsite,
+      isVideoPro: status.canVideo,
       isAdmin: status.isAdmin,
       expiresAt: status.expiresAt,
-      priceMonthly: VIDEO_MONTHLY_PRICE_USD,
+      priceMonthly: PLUS_MONTHLY_PRICE_USD,
+      plusPriceMonthly: PLUS_MONTHLY_PRICE_USD,
+      proPriceMonthly: PRO_MONTHLY_PRICE_USD,
+      plusTokens: PLUS_MUSIC_TOKENS,
+      proTokens: PRO_MUSIC_TOKENS,
       stripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY),
       paymentUrl: process.env.NEXT_PUBLIC_VIDEO_PAYMENT_URL || "",
       supportEmail: process.env.SUPPORT_EMAIL?.trim() || "",
@@ -94,12 +108,13 @@ export async function POST(request: NextRequest) {
 
     const body = await readJsonBodySafe(request, 16 * 1024);
     const action = String(body.action || "checkout");
+    const requestedPlan = String(body.plan || "plus").toLowerCase() === "pro" ? "pro" : "plus";
     const stripeKey = process.env.STRIPE_SECRET_KEY || "";
 
     if (action === "checkout") {
       if (!stripeKey) {
         return errorResponse(
-          "Online card checkout is not configured yet (add STRIPE_SECRET_KEY or contact admin to activate $10/month Video Pro).",
+          `Online card checkout is not configured yet (add STRIPE_SECRET_KEY or contact admin to activate ASTRION ${requestedPlan === "pro" ? "Pro" : "Plus"}).`,
           503
         );
       }
@@ -114,29 +129,38 @@ export async function POST(request: NextRequest) {
       params.set("cancel_url", `${origin}/?video_upgrade=canceled`);
       if (user.email) params.set("customer_email", user.email);
       params.set("metadata[userId]", user.id);
-      params.set("metadata[plan]", "video_pro_monthly");
+      params.set(
+        "metadata[plan]",
+        requestedPlan === "pro" ? "astrion_pro_monthly" : "astrion_plus_monthly"
+      );
 
-      const priceId = process.env.STRIPE_VIDEO_PRICE_ID || "";
+      const priceId =
+        requestedPlan === "pro"
+          ? process.env.STRIPE_PRO_PRICE_ID || ""
+          : process.env.STRIPE_PLUS_PRICE_ID || process.env.STRIPE_VIDEO_PRICE_ID || "";
+
       if (priceId) {
         params.set("line_items[0][price]", priceId);
         params.set("line_items[0][quantity]", "1");
       } else {
+        const unitAmount =
+          requestedPlan === "pro"
+            ? PRO_MONTHLY_PRICE_USD * 100
+            : PLUS_MONTHLY_PRICE_USD * 100;
         params.set("line_items[0][price_data][currency]", "usd");
-        params.set(
-          "line_items[0][price_data][unit_amount]",
-          String(VIDEO_MONTHLY_PRICE_USD * 100)
-        );
-        params.set(
-          "line_items[0][price_data][recurring][interval]",
-          "month"
-        );
+        params.set("line_items[0][price_data][unit_amount]", String(unitAmount));
+        params.set("line_items[0][price_data][recurring][interval]", "month");
         params.set(
           "line_items[0][price_data][product_data][name]",
-          "ASTRION AI Video Studio Pro"
+          requestedPlan === "pro"
+            ? "ASTRION AI Pro Plan"
+            : "ASTRION AI Plus Plan"
         );
         params.set(
           "line_items[0][price_data][product_data][description]",
-          "Unlimited AI Video Generation, Image Animate & Google Flow Packs ($10/month)"
+          requestedPlan === "pro"
+            ? "Create Websites & AI Tools + AI Video Studio + 1000 Music Tokens ($20/month)"
+            : "AI Video Making Studio + 500 Music Tokens ($10/month)"
         );
         params.set("line_items[0][quantity]", "1");
       }
@@ -160,7 +184,7 @@ export async function POST(request: NextRequest) {
 
       if (!stripeRes.ok || !stripeData.url) {
         console.error("Stripe checkout session error:", stripeData.error?.message);
-        return errorResponse("Could not start $10/month checkout.", 502);
+        return errorResponse("Could not start checkout.", 502);
       }
 
       return NextResponse.json({ url: stripeData.url });
@@ -180,12 +204,17 @@ export async function POST(request: NextRequest) {
         : [];
 
       if (redeemedSessions.includes(sessionId)) {
-        const currentPlan = isUserVideoPro(user);
+        const currentPlan = getUserPlanStatus(user);
+        const tokenState = readTokenStateFromMeta(existingMeta, user.email);
         return NextResponse.json({
           success: true,
           alreadyVerified: true,
-          isVideoPro: currentPlan.isPro,
+          plan: currentPlan.plan,
+          canVideo: currentPlan.canVideo,
+          canWebsite: currentPlan.canWebsite,
+          isVideoPro: currentPlan.canVideo,
           expiresAt: currentPlan.expiresAt,
+          musicTokens: tokenState.tokens,
         });
       }
 
@@ -224,6 +253,17 @@ export async function POST(request: NextRequest) {
         return errorResponse("Admin database key is missing.", 500);
       }
 
+      const isProSession = session.metadata?.plan === "astrion_pro_monthly";
+      const targetPlan = isProSession ? "pro" : "plus";
+      const tokenBonus = isProSession ? PRO_MUSIC_TOKENS : PLUS_MUSIC_TOKENS;
+
+      const curTokensRaw = Number(existingMeta.music_tokens ?? 0);
+      const curTokens =
+        Number.isFinite(curTokensRaw) && curTokensRaw >= 0
+          ? Math.floor(curTokensRaw)
+          : 0;
+      const nextTokens = Math.min(MAX_TOKEN_CAP, curTokens + tokenBonus);
+
       const supabaseAdmin = createClient(url, serviceKey, {
         auth: { persistSession: false, autoRefreshToken: false },
       });
@@ -238,8 +278,10 @@ export async function POST(request: NextRequest) {
         {
           app_metadata: {
             ...existingMeta,
+            astrion_plan: targetPlan,
             video_plan: "pro",
             video_plan_expires_at: expiresAt,
+            music_tokens: nextTokens,
             stripe_customer_id: session.customer || null,
             stripe_subscription_id: session.subscription || null,
             redeemed_stripe_sessions: nextRedeemed,
@@ -248,14 +290,18 @@ export async function POST(request: NextRequest) {
       );
 
       if (updErr) {
-        console.error("Failed to activate Video Pro:", updErr);
+        console.error("Failed to activate subscription:", updErr);
         return errorResponse("Could not activate subscription.", 500);
       }
 
       return NextResponse.json({
         success: true,
+        plan: targetPlan,
+        canVideo: true,
+        canWebsite: targetPlan === "pro",
         isVideoPro: true,
         expiresAt,
+        musicTokens: nextTokens,
       });
     }
 
@@ -268,4 +314,3 @@ export async function POST(request: NextRequest) {
     return errorResponse("Billing request failed.", 500);
   }
 }
-

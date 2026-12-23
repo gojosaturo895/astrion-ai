@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { GoogleGenAI } from "@google/genai";
+import { getUserPlanStatus, PRO_MONTHLY_PRICE_USD } from "@/lib/billing";
 import {
   checkMemoryRateLimit,
   escapePromptDelimiters,
@@ -660,6 +661,18 @@ export async function POST(request: NextRequest) {
     }
     if (isUserAccountBanned(authData.user)) {
       return errorResponse("This account has been suspended.", 403);
+    }
+
+    const planStatus = getUserPlanStatus(authData.user);
+    if (!planStatus.canWebsite) {
+      return NextResponse.json(
+        {
+          error: `Website & AI Tool Builder requires ASTRION Pro ($${PRO_MONTHLY_PRICE_USD}/month).`,
+          code: "WEBSITE_PRO_REQUIRED",
+          priceMonthly: PRO_MONTHLY_PRICE_USD,
+        },
+        { status: 402 }
+      );
     }
 
     const quotaPromise = supabase.rpc("consume_ai_request");

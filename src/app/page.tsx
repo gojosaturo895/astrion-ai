@@ -135,21 +135,24 @@ const DIRECT_VIDEO_PRO_EMAILS = new Set([
   "chaudharygull84@gmail.com",
 ]);
 
-function hasDirectVideoPro(u: User | null): boolean {
-  if (!u) return false;
+function getDirectAstrionPlan(u: User | null): "free" | "plus" | "pro" {
+  if (!u) return "free";
   const email = u.email?.toLowerCase() || "";
-  if (email && DIRECT_VIDEO_PRO_EMAILS.has(email)) return true;
-  const plan = String(u.app_metadata?.video_plan || "").toLowerCase();
-  if (plan !== "pro") return false;
+  if (email && DIRECT_VIDEO_PRO_EMAILS.has(email)) return "pro";
   const exp =
     typeof u.app_metadata?.video_plan_expires_at === "string"
       ? u.app_metadata.video_plan_expires_at
       : null;
   if (exp) {
     const ms = new Date(exp).getTime();
-    if (!Number.isFinite(ms) || ms <= Date.now()) return false;
+    if (!Number.isFinite(ms) || ms <= Date.now()) return "free";
   }
-  return true;
+  const astrionPlan = String(u.app_metadata?.astrion_plan || "").toLowerCase();
+  if (astrionPlan === "pro") return "pro";
+  if (astrionPlan === "plus") return "plus";
+  const legacyPlan = String(u.app_metadata?.video_plan || "").toLowerCase();
+  if (legacyPlan === "pro") return "plus";
+  return "free";
 }
 
 type SpeechRecognitionEventLike = {
@@ -210,30 +213,25 @@ function isMcqIntent(text: string): boolean {
   return false;
 }
 
-function isWebsiteIntent(text: string): boolean {
+function isAiToolIntent(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
   if (
     /^(what\s+is|what\s+are|how\s+to|how\s+does|why|when|who|explain|define|difference\s+between|fix|debug)\b/i.test(
       trimmed
     ) ||
-    /\b(error|bug|exception|crash|fix\s+my|hosting|domain|dns|seo|deploy\s+my)\b/i.test(
-      trimmed
-    )
+    /\b(error|bug|exception|crash|fix\s+my)\b/i.test(trimmed)
   ) {
     return false;
   }
 
-  const mentionsBuildTarget =
-    /\b(websites?|web\s*sites?|web\s*pages?|landing\s*pages?|portfolios?|web\s*apps?|ai\s*tools?|e-?commerce\s*(?:site|store|website)|online\s*store)\b/i.test(
-      trimmed
-    );
+  const mentionsAiTool = /\bai\s*tools?\b/i.test(trimmed);
   const mentionsBuildVerb =
     /\b(build|create|make|design|develop|generate|bna|bnao|bnado|bna\s*do|bna\s*ka\s*do|bna\s*kar\s*do|bana|banao|banado|bana\s*do|bana\s*ka\s*do|bana\s*kar\s*do|banaye|chahiye|chiya|chaiya)\b/i.test(
       trimmed
     );
 
-  return mentionsBuildTarget && mentionsBuildVerb;
+  return mentionsAiTool && mentionsBuildVerb;
 }
 
 function isVideoIntent(text: string): boolean {
@@ -1520,13 +1518,23 @@ export default function Home() {
   const [videoVoice, setVideoVoice] = useState<"auto" | "hindi" | "english" | "mute">("auto");
   const [videoProgressText, setVideoProgressText] = useState("");
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [astrionPlan, setAstrionPlan] = useState<"free" | "plus" | "pro">("free");
   const [videoPro, setVideoPro] = useState(false);
-  const effectiveVideoPro = videoPro || hasDirectVideoPro(user);
+  const [canWebsitePlan, setCanWebsitePlan] = useState(false);
+  const directPlan = getDirectAstrionPlan(user);
+  const effectivePlan: "free" | "plus" | "pro" =
+    astrionPlan === "pro" || directPlan === "pro"
+      ? "pro"
+      : astrionPlan === "plus" || directPlan === "plus" || videoPro
+        ? "plus"
+        : "free";
+  const effectiveVideoPro = videoPro || effectivePlan === "plus" || effectivePlan === "pro";
+  const effectiveCanWebsite = canWebsitePlan || effectivePlan === "pro";
   const [stripeConfigured, setStripeConfigured] = useState(false);
   const [paymentUrl, setPaymentUrl] = useState("");
   const [supportEmail, setSupportEmail] = useState("");
   const [upgradeModalOpen, setUpgradeModalOpen] = useState(false);
-  const [checkoutLoading, setCheckoutLoading] = useState(false);
+  const [checkoutPlanLoading, setCheckoutPlanLoading] = useState<"plus" | "pro" | null>(null);
   const [checkoutError, setCheckoutError] = useState("");
   const [emailCopied, setEmailCopied] = useState(false);
   const [chatSearch, setChatSearch] = useState("");
@@ -1687,13 +1695,20 @@ export default function Home() {
       }
       if (!res.ok || !active) return;
       const info = (await res.json()) as {
+        plan?: "free" | "plus" | "pro";
+        canVideo?: boolean;
+        canWebsite?: boolean;
         isVideoPro?: boolean;
         stripeConfigured?: boolean;
         paymentUrl?: string;
         supportEmail?: string;
       };
       if (!active) return;
-      setVideoPro(Boolean(info.isVideoPro));
+      if (info.plan === "pro" || info.plan === "plus" || info.plan === "free") {
+        setAstrionPlan(info.plan);
+      }
+      setVideoPro(Boolean(info.canVideo ?? info.isVideoPro));
+      setCanWebsitePlan(Boolean(info.canWebsite ?? info.plan === "pro"));
       setStripeConfigured(Boolean(info.stripeConfigured));
       setPaymentUrl(info.paymentUrl || "");
       setSupportEmail(info.supportEmail || "");
@@ -2282,6 +2297,11 @@ export default function Home() {
     chatId?: string | null;
   }): Promise<boolean> {
     if (!user || websiteLoading) return false;
+    if (!effectiveCanWebsite) {
+      setCheckoutError("");
+      setUpgradeModalOpen(true);
+      return false;
+    }
     setWebsiteLoading(true);
     setWebsiteError("");
 
@@ -2343,6 +2363,13 @@ export default function Home() {
     const prompt = (text ?? input).trim();
     const imgToSend = imageOverride !== undefined ? imageOverride : attachedImage;
     if ((!prompt && !imgToSend) || loading || !user) return;
+
+    if (!effectiveCanWebsite) {
+      setPlusMenuOpen(false);
+      setCheckoutError("");
+      setUpgradeModalOpen(true);
+      return;
+    }
 
     setInput("");
     setAttachedImage(null);
@@ -2428,15 +2455,15 @@ export default function Home() {
     }
   }
 
-  // Start Stripe $10/month Video Pro checkout.
-  async function startVideoCheckout() {
-    setCheckoutLoading(true);
+  // Start Stripe checkout for ASTRION Plus ($10/mo) or ASTRION Pro ($20/mo).
+  async function startPlanCheckout(plan: "plus" | "pro") {
+    setCheckoutPlanLoading(plan);
     setCheckoutError("");
     try {
       const res = await fetchWithFreshAuth("/api/billing", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "checkout" }),
+        body: JSON.stringify({ action: "checkout", plan }),
       });
       const data = (await res.json()) as { url?: string; error?: string };
       if (!res.ok || !data.url) {
@@ -2451,7 +2478,7 @@ export default function Home() {
         err instanceof Error ? err.message : "Could not start checkout."
       );
     } finally {
-      setCheckoutLoading(false);
+      setCheckoutPlanLoading(null);
     }
   }
 
@@ -3178,7 +3205,7 @@ export default function Home() {
 
     setPlusMenuOpen(false);
 
-    if (composerMode === "website" || (!attachedDoc && isWebsiteIntent(prompt))) {
+    if (composerMode === "website" || (!attachedDoc && isAiToolIntent(prompt))) {
       setComposerMode("auto");
       void generateWebsiteFromChat(prompt, attachedImage);
       return;
@@ -3602,7 +3629,7 @@ export default function Home() {
                 <span className="plus-item-icon">🎬</span>
                 <span>Create AI video · 1–20s</span>
                 <span className={`plus-price-pill ${effectiveVideoPro ? "pro" : ""}`}>
-                  {effectiveVideoPro ? "PRO ✓" : "$10/mo"}
+                  {effectiveVideoPro ? "PLUS ✓" : "$10/mo"}
                 </span>
               </button>
               <button
@@ -3667,13 +3694,20 @@ export default function Home() {
                 role="menuitem"
                 onClick={() => {
                   setPlusMenuOpen(false);
+                  if (!effectiveCanWebsite) {
+                    setCheckoutError("");
+                    setUpgradeModalOpen(true);
+                    return;
+                  }
                   setWebsiteError("");
                   setActiveView("website");
                 }}
               >
                 <span className="plus-item-icon">🌐</span>
                 <span>Create website &amp; AI tool</span>
-                <span className="plus-price-pill pro">STUDIO</span>
+                <span className={`plus-price-pill ${effectiveCanWebsite ? "pro" : ""}`}>
+                  {effectiveCanWebsite ? "PRO ✓" : "PRO · $20"}
+                </span>
               </button>
             </div>
           )}
@@ -3830,9 +3864,9 @@ export default function Home() {
           role="dialog"
           aria-modal="true"
         >
-          <div className="pro-modal-card" onClick={(e) => e.stopPropagation()}>
+          <div className="pro-modal-card plans-modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="pro-modal-header">
-              <span className="mcq-tag">ASTRION VIDEO PRO</span>
+              <span className="mcq-tag">ASTRION PLANS</span>
               <button
                 type="button"
                 className="pro-modal-close"
@@ -3843,52 +3877,116 @@ export default function Home() {
               </button>
             </div>
 
-            <h2>AI Video Making Studio</h2>
-            <div className="pro-price-row">
-              <strong>$10</strong>
-              <span>/ month</span>
-            </div>
+            <h2>Choose Your ASTRION Plan</h2>
+            <p className="plans-modal-sub">
+              Unlock AI Video Making, Music Tokens, and the Multi-Language Website &amp; AI Tool Studio.
+            </p>
 
-            <ul className="pro-feature-list">
-              <li>✓ Real AI MP4 Video Generation (1s to 20s duration)</li>
-              <li>✓ Ratios: 9:16 Reels/Shorts, 16:9 YouTube, 1:1 Square</li>
-              <li>✓ Image-to-Video (🎬 Animate any Gojo art or photo)</li>
-              <li>✓ Google Flow &amp; Veo Multi-Scene Director Packs</li>
-            </ul>
+            <div className="plans-grid">
+              <div className={`plan-tier-card ${effectivePlan === "plus" ? "current" : ""}`}>
+                <div className="plan-tier-head">
+                  <span className="mcq-tag">ASTRION PLUS</span>
+                  {effectivePlan === "plus" && (
+                    <span className="plan-active-badge">Active</span>
+                  )}
+                </div>
+                <div className="pro-price-row">
+                  <strong>$10</strong>
+                  <span>/ month</span>
+                </div>
+                <ul className="pro-feature-list">
+                  <li>✓ AI MP4 Video Generation (1s to 20s)</li>
+                  <li>✓ Ratios: 9:16 Reels, 16:9 YouTube, 1:1</li>
+                  <li>✓ Image-to-Video &amp; Google Flow Packs</li>
+                  <li>✓ <strong>500 Music Tokens</strong> included (10 AI Songs)</li>
+                </ul>
+                {effectivePlan === "plus" ? (
+                  <button type="button" className="admin-mini-btn" disabled>
+                    ✓ Current Plan (Plus)
+                  </button>
+                ) : effectivePlan === "pro" ? (
+                  <button type="button" className="admin-mini-btn" disabled>
+                    ✓ Included in Pro
+                  </button>
+                ) : stripeConfigured ? (
+                  <button
+                    type="button"
+                    className="primary-button"
+                    disabled={checkoutPlanLoading !== null}
+                    onClick={() => void startPlanCheckout("plus")}
+                  >
+                    {checkoutPlanLoading === "plus"
+                      ? "Opening Checkout..."
+                      : "Get ASTRION Plus — $10/mo"}
+                  </button>
+                ) : paymentUrl && isSafeCheckoutUrl(paymentUrl) ? (
+                  <a
+                    href={sanitizeClientUrl(paymentUrl)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="primary-button pro-link-btn"
+                  >
+                    Pay $10/mo for Plus ↗
+                  </a>
+                ) : null}
+              </div>
+
+              <div className={`plan-tier-card featured ${effectivePlan === "pro" ? "current" : ""}`}>
+                <div className="plan-tier-head">
+                  <span className="mcq-tag">ASTRION PRO</span>
+                  <span className="plan-active-badge">
+                    {effectivePlan === "pro" ? "Active" : "BEST VALUE"}
+                  </span>
+                </div>
+                <div className="pro-price-row">
+                  <strong>$20</strong>
+                  <span>/ month</span>
+                </div>
+                <ul className="pro-feature-list">
+                  <li>✓ <strong>Create Websites &amp; AI Tools Studio</strong> (HTML, CSS, JS, PHP, Python, React, Node.js + .ZIP)</li>
+                  <li>✓ <strong>AI Video Making Studio</strong> (1s–20s, All Ratios + Voice)</li>
+                  <li>✓ <strong>1,000 Music Tokens</strong> included (20 AI Songs)</li>
+                  <li>✓ Priority Live Preview, Edit &amp; Full Exports</li>
+                </ul>
+                {effectivePlan === "pro" ? (
+                  <button type="button" className="admin-mini-btn" disabled>
+                    ✓ Current Plan (Pro)
+                  </button>
+                ) : stripeConfigured ? (
+                  <button
+                    type="button"
+                    className="primary-button"
+                    disabled={checkoutPlanLoading !== null}
+                    onClick={() => void startPlanCheckout("pro")}
+                  >
+                    {checkoutPlanLoading === "pro"
+                      ? "Opening Checkout..."
+                      : "Upgrade to ASTRION Pro — $20/mo"}
+                  </button>
+                ) : paymentUrl && isSafeCheckoutUrl(paymentUrl) ? (
+                  <a
+                    href={sanitizeClientUrl(paymentUrl)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="primary-button pro-link-btn"
+                  >
+                    Pay $20/mo for Pro ↗
+                  </a>
+                ) : null}
+              </div>
+            </div>
 
             {checkoutError && (
               <p className="pro-modal-error">{checkoutError}</p>
             )}
 
             <div className="pro-modal-actions">
-              {stripeConfigured ? (
-                <button
-                  type="button"
-                  className="primary-button"
-                  disabled={checkoutLoading}
-                  onClick={() => void startVideoCheckout()}
-                >
-                  {checkoutLoading
-                    ? "Opening Checkout..."
-                    : "Upgrade to Video Pro — $10/month"}
-                </button>
-              ) : paymentUrl && isSafeCheckoutUrl(paymentUrl) ? (
-                <a
-                  href={sanitizeClientUrl(paymentUrl)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="primary-button pro-link-btn"
-                >
-                  Pay $10/month &amp; Upgrade ↗
-                </a>
-              ) : null}
-
               <div className="pro-activation-box">
                 <p>
                   <strong>Account:</strong> {user.email}
                 </p>
                 <p className="pro-activation-hint">
-                  Send your <strong>$10/month</strong> payment &amp; account email
+                  Send your <strong>Plus ($10/mo)</strong> or <strong>Pro ($20/mo)</strong> payment &amp; account email
                   {supportEmail ? ` to ${supportEmail}` : " to Admin"} for instant activation.
                 </p>
                 <button
@@ -4031,15 +4129,19 @@ export default function Home() {
             <div>{user.email}</div>
             <button
               type="button"
-              className={`plan-status-btn ${effectiveVideoPro ? "pro" : ""}`}
+              className={`plan-status-btn ${effectivePlan !== "free" ? "pro" : ""}`}
               onClick={() => {
-                if (!effectiveVideoPro) {
+                if (!effectiveCanWebsite) {
                   setCheckoutError("");
                   setUpgradeModalOpen(true);
                 }
               }}
             >
-              {effectiveVideoPro ? "⚡ Video Pro ($10/mo)" : "Upgrade Video · $10/mo"}
+              {effectiveCanWebsite
+                ? "👑 ASTRION Pro"
+                : effectiveVideoPro
+                  ? "⚡ ASTRION Plus · Get Pro"
+                  : "✨ Upgrade Plus / Pro"}
             </button>
           </div>
           <button type="button" onClick={logout} className="logout-button">
