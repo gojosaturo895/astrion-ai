@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import type { WebsitePack } from "@/lib/website-types";
+import type { WebsiteFile, WebsitePack } from "@/lib/website-types";
 import {
   downloadWebsiteHtml,
+  downloadWebsiteProjectZip,
   openWebsiteInNewTab,
 } from "@/lib/website-actions";
 
@@ -18,13 +19,22 @@ export default function WebsiteCard({
   disabled = false,
   onOpenInStudio,
 }: WebsiteCardProps) {
+  const files: WebsiteFile[] =
+    pack.files && pack.files.length > 0
+      ? pack.files
+      : [{ path: "index.html", language: "html", content: pack.html }];
+
   const [tab, setTab] = useState<"preview" | "code">("preview");
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
+  const [activeFilePath, setActiveFilePath] = useState<string>(files[0].path);
   const [copied, setCopied] = useState(false);
+
+  const selectedFile =
+    files.find((f) => f.path === activeFilePath) || files[0];
 
   async function handleCopy() {
     try {
-      await navigator.clipboard.writeText(pack.html);
+      await navigator.clipboard.writeText(selectedFile.content);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -38,6 +48,7 @@ export default function WebsiteCard({
         <div>
           <span className="mcq-tag">
             {pack.isAiTool ? "🤖 ASTRION AI TOOL" : "🌐 ASTRION WEBSITE"}
+            {pack.stack ? ` · ${pack.stack.toUpperCase()}` : ""}
           </span>
           <h3>{pack.title}</h3>
           <p className="website-card-summary">{pack.summary}</p>
@@ -51,6 +62,15 @@ export default function WebsiteCard({
           >
             🛠 Edit in Studio
           </button>
+          {files.length > 1 && (
+            <button
+              type="button"
+              className="download-image-btn"
+              onClick={() => downloadWebsiteProjectZip(pack.title, files)}
+            >
+              📦 .ZIP ({files.length})
+            </button>
+          )}
           <button
             type="button"
             className="download-image-btn"
@@ -75,7 +95,7 @@ export default function WebsiteCard({
             className={`mini-ratio-btn ${tab === "code" ? "active" : ""}`}
             onClick={() => setTab("code")}
           >
-            💻 HTML Code
+            💻 Code ({files.length} {files.length === 1 ? "file" : "files"})
           </button>
         </div>
 
@@ -103,7 +123,11 @@ export default function WebsiteCard({
             className="mini-ratio-btn"
             onClick={() => void handleCopy()}
           >
-            {copied ? "✓ Copied" : "📋 Copy"}
+            {copied
+              ? "✓ Copied"
+              : tab === "code"
+                ? `📋 Copy ${selectedFile.path}`
+                : "📋 Copy Code"}
           </button>
           <button
             type="button"
@@ -125,9 +149,26 @@ export default function WebsiteCard({
           />
         </div>
       ) : (
-        <pre className="website-code-view">
-          <code>{pack.html}</code>
-        </pre>
+        <div>
+          {files.length > 1 && (
+            <div className="website-file-tabs">
+              {files.map((file) => (
+                <button
+                  key={file.path}
+                  type="button"
+                  className={`website-file-tab ${selectedFile.path === file.path ? "active" : ""}`}
+                  onClick={() => setActiveFilePath(file.path)}
+                >
+                  <span>{file.path}</span>
+                  <span className="website-file-lang">{file.language}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <pre className="website-code-view">
+            <code>{selectedFile.content}</code>
+          </pre>
+        </div>
       )}
     </div>
   );

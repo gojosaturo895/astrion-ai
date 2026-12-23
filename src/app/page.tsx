@@ -18,6 +18,8 @@ import WebsiteCard from "@/components/WebsiteCard";
 import WebsiteStudio from "@/components/WebsiteStudio";
 import type {
   SavedWebsiteItem,
+  WebsiteFile,
+  WebsiteLanguage,
   WebsitePack,
   WebsiteTemplate,
   WebsiteTheme,
@@ -206,6 +208,32 @@ function isMcqIntent(text: string): boolean {
     return true;
   }
   return false;
+}
+
+function isWebsiteIntent(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (
+    /^(what\s+is|what\s+are|how\s+to|how\s+does|why|when|who|explain|define|difference\s+between|fix|debug)\b/i.test(
+      trimmed
+    ) ||
+    /\b(error|bug|exception|crash|fix\s+my|hosting|domain|dns|seo|deploy\s+my)\b/i.test(
+      trimmed
+    )
+  ) {
+    return false;
+  }
+
+  const mentionsBuildTarget =
+    /\b(websites?|web\s*sites?|web\s*pages?|landing\s*pages?|portfolios?|web\s*apps?|ai\s*tools?|e-?commerce\s*(?:site|store|website)|online\s*store)\b/i.test(
+      trimmed
+    );
+  const mentionsBuildVerb =
+    /\b(build|create|make|design|develop|generate|bna|bnao|bnado|bna\s*do|bna\s*ka\s*do|bna\s*kar\s*do|bana|banao|banado|bana\s*do|bana\s*ka\s*do|bana\s*kar\s*do|banaye|chahiye|chiya|chaiya)\b/i.test(
+      trimmed
+    );
+
+  return mentionsBuildTarget && mentionsBuildVerb;
 }
 
 function isVideoIntent(text: string): boolean {
@@ -2246,9 +2274,11 @@ export default function Home() {
 
   async function buildWebsiteInStudio(params: {
     prompt: string;
+    stack: WebsiteLanguage;
     template: WebsiteTemplate;
     theme: WebsiteTheme;
     currentHtml?: string;
+    currentFiles?: WebsiteFile[];
     chatId?: string | null;
   }): Promise<boolean> {
     if (!user || websiteLoading) return false;
@@ -2261,9 +2291,11 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: params.prompt,
+          stack: params.stack,
           template: params.template,
           theme: params.theme,
           currentHtml: params.currentHtml || "",
+          currentFiles: params.currentFiles || [],
           chatId: params.chatId || null,
         }),
       });
@@ -3146,7 +3178,7 @@ export default function Home() {
 
     setPlusMenuOpen(false);
 
-    if (composerMode === "website") {
+    if (composerMode === "website" || (!attachedDoc && isWebsiteIntent(prompt))) {
       setComposerMode("auto");
       void generateWebsiteFromChat(prompt, attachedImage);
       return;

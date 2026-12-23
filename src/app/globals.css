@@ -3319,6 +3319,42 @@ button:disabled {
   word-break: break-word;
 }
 
+.website-file-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.website-file-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid #2e395c;
+  background: #0e1425;
+  color: #cbd5f0;
+  border-radius: 9px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.website-file-tab.active,
+.website-file-tab:hover {
+  border-color: #8775ff;
+  background: #1f1b43;
+  color: #ffffff;
+}
+
+.website-file-lang {
+  font-size: 10px;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #1a233d;
+  color: #93c5fd;
+}
+
 .website-code-view.studio-code {
   max-height: 620px;
 }

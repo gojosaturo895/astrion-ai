@@ -3,12 +3,15 @@
 import { useState } from "react";
 import type {
   SavedWebsiteItem,
+  WebsiteFile,
+  WebsiteLanguage,
   WebsitePack,
   WebsiteTemplate,
   WebsiteTheme,
 } from "@/lib/website-types";
 import {
   downloadWebsiteHtml,
+  downloadWebsiteProjectZip,
   openWebsiteInNewTab,
 } from "@/lib/website-actions";
 
@@ -23,12 +26,24 @@ interface WebsiteStudioProps {
   onLoadSaved: (item: SavedWebsiteItem) => void;
   onBuildWebsite: (params: {
     prompt: string;
+    stack: WebsiteLanguage;
     template: WebsiteTemplate;
     theme: WebsiteTheme;
     currentHtml?: string;
+    currentFiles?: WebsiteFile[];
     chatId?: string | null;
   }) => Promise<boolean>;
 }
+
+const LANGUAGE_OPTIONS: Array<{ id: WebsiteLanguage; label: string }> = [
+  { id: "auto", label: "✨ Auto" },
+  { id: "html-css-js", label: "🌐 HTML + CSS + JS" },
+  { id: "php", label: "🐘 PHP + MySQL + JS" },
+  { id: "react", label: "⚛️ React + TSX + CSS" },
+  { id: "python", label: "🐍 Python (Flask) + JS" },
+  { id: "nodejs", label: "🟢 Node.js + Express" },
+  { id: "single-html", label: "📄 Single-File HTML" },
+];
 
 const TEMPLATE_OPTIONS: Array<{ id: WebsiteTemplate; label: string }> = [
   { id: "auto", label: "✨ Auto" },
@@ -51,32 +66,37 @@ const THEME_OPTIONS: Array<{ id: WebsiteTheme; label: string }> = [
 
 const STARTER_IDEAS: Array<{
   label: string;
+  stack: WebsiteLanguage;
   template: WebsiteTemplate;
   prompt: string;
 }> = [
   {
-    label: "🤖 AI Prompt & Bio Tool",
+    label: "🤖 AI Prompt & Bio Tool (JS/CSS)",
+    stack: "html-css-js",
     template: "aitool",
     prompt:
-      "Build an AI Prompt & Social Bio Generator Tool where users enter their topic, tone, and platform and instantly generate ready-to-copy prompts, bios, and hashtags with history.",
+      "Build an AI Prompt, Caption & Bio Generator Tool with tone/platform selector, instant output cards, copy buttons, favorites, and localStorage history.",
   },
   {
-    label: "🛍 Online Store",
+    label: "🐘 PHP Shop & Admin (PHP/MySQL)",
+    stack: "php",
     template: "ecommerce",
     prompt:
-      "Build a modern sneaker & streetwear e-commerce website with category filters, search, product quick-view modal, and working shopping cart drawer with checkout.",
+      "Build a complete PHP + MySQL + CSS + JS E-Commerce Store & Order Manager with product catalog, cart, order checkout API, and database.sql schema.",
   },
   {
-    label: "💼 Developer Portfolio",
+    label: "💼 Modern Portfolio (HTML/CSS/JS)",
+    stack: "html-css-js",
     template: "portfolio",
     prompt:
-      "Build a sleek AI developer & designer portfolio website with animated hero, filterable projects, skills section, testimonials, and working contact form.",
+      "Build a sleek Developer & AI Designer Portfolio website with interactive project filter tabs, project detail modal, skills bars, and working contact form.",
   },
   {
-    label: "📊 Expense & Study Tool",
+    label: "🐍 Python AI Notes Tool (Flask)",
+    stack: "python",
     template: "aitool",
     prompt:
-      "Build a smart Student Study Planner & Expense Tracker web app with interactive charts, add/delete items, daily goals, and localStorage save.",
+      "Build a Python Flask AI Study Notes & Flashcard Maker web app with keyword extraction, interactive quiz flip cards, and exportable notes.",
   },
 ];
 
@@ -92,6 +112,7 @@ export default function WebsiteStudio({
   onBuildWebsite,
 }: WebsiteStudioProps) {
   const [prompt, setPrompt] = useState("");
+  const [stack, setStack] = useState<WebsiteLanguage>("html-css-js");
   const [template, setTemplate] = useState<WebsiteTemplate>("auto");
   const [theme, setTheme] = useState<WebsiteTheme>("auto");
   const [editExisting, setEditExisting] = useState(false);
@@ -99,10 +120,18 @@ export default function WebsiteStudio({
     "preview"
   );
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
+  const [selectedFilePath, setSelectedFilePath] = useState<string>("");
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const isEditing = Boolean(editExisting && activePack?.html);
+  const files: WebsiteFile[] = activePack
+    ? activePack.files && activePack.files.length > 0
+      ? activePack.files
+      : [{ path: "index.html", language: "html", content: activePack.html }]
+    : [];
+  const activeFile =
+    files.find((f) => f.path === selectedFilePath) || files[0] || null;
 
   async function handleBuild() {
     const cleanPrompt = prompt.trim();
@@ -110,22 +139,26 @@ export default function WebsiteStudio({
 
     const ok = await onBuildWebsite({
       prompt: cleanPrompt,
+      stack,
       template,
       theme,
       currentHtml: isEditing ? activePack?.html : undefined,
+      currentFiles: isEditing ? activePack?.files : undefined,
       chatId: isEditing ? activeChatId : null,
     });
     if (ok) {
       setPrompt("");
       setEditExisting(true);
+      setSelectedFilePath("");
       setRightTab("preview");
     }
   }
 
   async function handleCopyCode() {
-    if (!activePack?.html) return;
+    const textToCopy = activeFile?.content || activePack?.html;
+    if (!textToCopy) return;
     try {
-      await navigator.clipboard.writeText(activePack.html);
+      await navigator.clipboard.writeText(textToCopy);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -150,6 +183,7 @@ export default function WebsiteStudio({
                   onClick={() => {
                     onResetBuilder();
                     setEditExisting(false);
+                    setSelectedFilePath("");
                     setPrompt("");
                   }}
                 >
@@ -173,22 +207,22 @@ export default function WebsiteStudio({
                 className={`mini-ratio-btn ${!editExisting ? "active" : ""}`}
                 onClick={() => setEditExisting(false)}
               >
-                ✨ Create New Website
+                ✨ Create New
               </button>
               <button
                 type="button"
                 className={`mini-ratio-btn ${editExisting ? "active" : ""}`}
                 onClick={() => setEditExisting(true)}
               >
-                🛠 Edit Current ({activePack.title.slice(0, 18)})
+                🛠 Edit ({activePack.title.slice(0, 18)})
               </button>
             </div>
           )}
 
           <label className="suno-field-label">
             {isEditing
-              ? "What changes do you want in this website?"
-              : "Describe any website or AI tool you want to build (English / Roman Urdu)"}
+              ? "What changes do you want in this project?"
+              : "Describe any website or AI tool (English / Roman Urdu)"}
           </label>
           <textarea
             className="suno-studio-input"
@@ -196,8 +230,8 @@ export default function WebsiteStudio({
             onChange={(e) => setPrompt(e.target.value)}
             placeholder={
               isEditing
-                ? "e.g. Add a dark/light toggle, change primary color to emerald, add pricing section..."
-                : "e.g. Build a modern bakery website with menu & cart, OR build an AI Resume & Cover Letter tool..."
+                ? "e.g. Add PHP login & MySQL table, add dark/light toggle, fix layout..."
+                : "e.g. Build a restaurant website in PHP + CSS + JS, OR build an AI Resume Generator tool..."
             }
             rows={4}
             maxLength={8000}
@@ -217,11 +251,26 @@ export default function WebsiteStudio({
                 className="website-starter-chip"
                 onClick={() => {
                   setEditExisting(false);
+                  setStack(idea.stack);
                   setTemplate(idea.template);
                   setPrompt(idea.prompt);
                 }}
               >
                 {idea.label}
+              </button>
+            ))}
+          </div>
+
+          <label className="suno-field-label">Languages &amp; Stack</label>
+          <div className="suno-genre-chips">
+            {LANGUAGE_OPTIONS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`mini-ratio-btn ${stack === item.id ? "active" : ""}`}
+                onClick={() => setStack(item.id)}
+              >
+                {item.label}
               </button>
             ))}
           </div>
@@ -264,10 +313,10 @@ export default function WebsiteStudio({
           >
             {loading
               ? isEditing
-                ? "⏳ Updating Website..."
-                : "⏳ Building Website & AI Tool..."
+                ? "⏳ Updating Project..."
+                : "⏳ Writing Code & Building Preview..."
               : isEditing
-                ? "🛠 Update Website"
+                ? "🛠 Update Project"
                 : "🌐 Build Website / AI Tool"}
           </button>
         </div>
@@ -287,7 +336,7 @@ export default function WebsiteStudio({
                 className={`mini-ratio-btn ${rightTab === "code" ? "active" : ""}`}
                 onClick={() => setRightTab("code")}
               >
-                💻 HTML Code
+                💻 Code ({files.length} {files.length === 1 ? "file" : "files"})
               </button>
               <button
                 type="button"
@@ -330,8 +379,23 @@ export default function WebsiteStudio({
                   className="mini-ratio-btn"
                   onClick={() => void handleCopyCode()}
                 >
-                  {copied ? "✓ Copied" : "📋 Copy"}
+                  {copied
+                    ? "✓ Copied"
+                    : rightTab === "code" && activeFile
+                      ? `📋 Copy ${activeFile.path}`
+                      : "📋 Copy"}
                 </button>
+                {files.length > 1 && (
+                  <button
+                    type="button"
+                    className="mini-ratio-btn"
+                    onClick={() =>
+                      downloadWebsiteProjectZip(activePack.title, files)
+                    }
+                  >
+                    📦 .ZIP
+                  </button>
+                )}
                 <button
                   type="button"
                   className="mini-ratio-btn"
@@ -357,8 +421,9 @@ export default function WebsiteStudio({
               {savedWebsites.length === 0 ? (
                 <div className="suno-empty-library">
                   <p>
-                    No saved websites yet. Describe any website or AI tool on
-                    the left and click <strong>🌐 Build Website / AI Tool</strong>!
+                    No saved websites yet. Choose your language stack (HTML/CSS/JS,
+                    PHP, Python, React, Node.js), describe what you want, and click{" "}
+                    <strong>🌐 Build Website / AI Tool</strong>!
                   </p>
                 </div>
               ) : (
@@ -367,6 +432,9 @@ export default function WebsiteStudio({
                     <div>
                       <span className="mcq-tag">
                         {item.websitePack.isAiTool ? "🤖 AI TOOL" : "🌐 WEBSITE"}
+                        {item.websitePack.stack
+                          ? ` · ${item.websitePack.stack.toUpperCase()}`
+                          : ""}
                       </span>
                       <h4>{item.websitePack.title}</h4>
                       <p>{item.websitePack.summary}</p>
@@ -377,12 +445,31 @@ export default function WebsiteStudio({
                         className="admin-mini-btn"
                         onClick={() => {
                           onLoadSaved(item);
+                          if (item.websitePack.stack) {
+                            setStack(item.websitePack.stack);
+                          }
+                          setSelectedFilePath("");
                           setEditExisting(true);
                           setRightTab("preview");
                         }}
                       >
                         👁 Open &amp; Edit
                       </button>
+                      {item.websitePack.files &&
+                        item.websitePack.files.length > 1 && (
+                          <button
+                            type="button"
+                            className="download-image-btn"
+                            onClick={() =>
+                              downloadWebsiteProjectZip(
+                                item.websitePack.title,
+                                item.websitePack.files!
+                              )
+                            }
+                          >
+                            📦 .ZIP
+                          </button>
+                        )}
                       <button
                         type="button"
                         className="download-image-btn"
@@ -404,17 +491,18 @@ export default function WebsiteStudio({
             <div className="website-empty-preview">
               <div className="thinking">
                 <span className="thinking-dot" />
-                Architecting layout, styles, and interactive JavaScript...
+                Writing {stack.toUpperCase()} project files, styling, and live interactive preview...
               </div>
             </div>
           ) : !activePack ? (
             <div className="website-empty-preview">
-              <div className="website-empty-badge">🌐 + 🤖</div>
-              <h3>Create Any Website or AI Tool</h3>
+              <div className="website-empty-badge">🌐 + 🐘 + ⚛️ + 🐍</div>
+              <h3>Create Websites &amp; AI Tools in Any Language</h3>
               <p>
-                Build landing pages, online stores, portfolios, dashboards, or
-                working AI tools with live preview, mobile mode, and 1-click
-                HTML download.
+                Pick <strong>HTML + CSS + JS</strong>, <strong>PHP + MySQL</strong>,{" "}
+                <strong>React</strong>, <strong>Python (Flask)</strong>, or{" "}
+                <strong>Node.js</strong> — test the live interactive preview right
+                here and download the complete multi-file `.zip` project.
               </p>
             </div>
           ) : rightTab === "preview" ? (
@@ -427,9 +515,26 @@ export default function WebsiteStudio({
               />
             </div>
           ) : (
-            <pre className="website-code-view studio-code">
-              <code>{activePack.html}</code>
-            </pre>
+            <div>
+              {files.length > 0 && (
+                <div className="website-file-tabs">
+                  {files.map((file) => (
+                    <button
+                      key={file.path}
+                      type="button"
+                      className={`website-file-tab ${activeFile?.path === file.path ? "active" : ""}`}
+                      onClick={() => setSelectedFilePath(file.path)}
+                    >
+                      <span>{file.path}</span>
+                      <span className="website-file-lang">{file.language}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <pre className="website-code-view studio-code">
+                <code>{activeFile?.content || activePack.html}</code>
+              </pre>
+            </div>
           )}
         </div>
       </div>
@@ -444,6 +549,17 @@ export default function WebsiteStudio({
           <div className="website-fullscreen-bar">
             <strong>{activePack.title}</strong>
             <div className="website-tab-group">
+              {files.length > 1 && (
+                <button
+                  type="button"
+                  className="mini-ratio-btn"
+                  onClick={() =>
+                    downloadWebsiteProjectZip(activePack.title, files)
+                  }
+                >
+                  📦 Download .ZIP
+                </button>
+              )}
               <button
                 type="button"
                 className="mini-ratio-btn"
