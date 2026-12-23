@@ -3629,7 +3629,7 @@ export default function Home() {
                 <span className="plus-item-icon">🎬</span>
                 <span>Create AI video · 1–20s</span>
                 <span className={`plus-price-pill ${effectiveVideoPro ? "pro" : ""}`}>
-                  {effectiveVideoPro ? "PLUS ✓" : "$10/mo"}
+                  {effectiveVideoPro ? "PLUS" : "$10/mo"}
                 </span>
               </button>
               <button
@@ -3706,7 +3706,7 @@ export default function Home() {
                 <span className="plus-item-icon">🌐</span>
                 <span>Create website &amp; AI tool</span>
                 <span className={`plus-price-pill ${effectiveCanWebsite ? "pro" : ""}`}>
-                  {effectiveCanWebsite ? "PRO ✓" : "PRO · $20"}
+                  {effectiveCanWebsite ? "PRO" : "PRO · $20"}
                 </span>
               </button>
             </div>
@@ -3895,18 +3895,18 @@ export default function Home() {
                   <span>/ month</span>
                 </div>
                 <ul className="pro-feature-list">
-                  <li>✓ AI MP4 Video Generation (1s to 20s)</li>
-                  <li>✓ Ratios: 9:16 Reels, 16:9 YouTube, 1:1</li>
-                  <li>✓ Image-to-Video &amp; Google Flow Packs</li>
-                  <li>✓ <strong>500 Music Tokens</strong> included (10 AI Songs)</li>
+                  <li>AI MP4 Video Generation (1s to 20s)</li>
+                  <li>Ratios: 9:16 Reels, 16:9 YouTube, 1:1</li>
+                  <li>Image-to-Video &amp; Google Flow Packs</li>
+                  <li><strong>500 Music Tokens</strong> included (10 AI Songs)</li>
                 </ul>
                 {effectivePlan === "plus" ? (
                   <button type="button" className="admin-mini-btn" disabled>
-                    ✓ Current Plan (Plus)
+                    Current Plan (Plus)
                   </button>
                 ) : effectivePlan === "pro" ? (
                   <button type="button" className="admin-mini-btn" disabled>
-                    ✓ Included in Pro
+                    Included in Pro
                   </button>
                 ) : stripeConfigured ? (
                   <button
@@ -3943,14 +3943,14 @@ export default function Home() {
                   <span>/ month</span>
                 </div>
                 <ul className="pro-feature-list">
-                  <li>✓ <strong>Create Websites &amp; AI Tools Studio</strong> (HTML, CSS, JS, PHP, Python, React, Node.js + .ZIP)</li>
-                  <li>✓ <strong>AI Video Making Studio</strong> (1s–20s, All Ratios + Voice)</li>
-                  <li>✓ <strong>1,000 Music Tokens</strong> included (20 AI Songs)</li>
-                  <li>✓ Priority Live Preview, Edit &amp; Full Exports</li>
+                  <li><strong>Create Websites &amp; AI Tools Studio</strong> (HTML, CSS, JS, PHP, Python, React, Node.js + .ZIP)</li>
+                  <li><strong>AI Video Making Studio</strong> (1s–20s, All Ratios + Voice)</li>
+                  <li><strong>1,000 Music Tokens</strong> included (20 AI Songs)</li>
+                  <li>Priority Live Preview, Edit &amp; Full Exports</li>
                 </ul>
                 {effectivePlan === "pro" ? (
                   <button type="button" className="admin-mini-btn" disabled>
-                    ✓ Current Plan (Pro)
+                    Current Plan (Pro)
                   </button>
                 ) : stripeConfigured ? (
                   <button
