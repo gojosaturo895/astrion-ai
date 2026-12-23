@@ -14,6 +14,14 @@ import { createClient } from "@/lib/supabase/client";
 import ImageEditorModal from "@/components/ImageEditorModal";
 import ComplaintBox from "@/components/ComplaintBox";
 import { AstrionLogo } from "@/components/AstrionLogo";
+import WebsiteCard from "@/components/WebsiteCard";
+import WebsiteStudio from "@/components/WebsiteStudio";
+import type {
+  SavedWebsiteItem,
+  WebsitePack,
+  WebsiteTemplate,
+  WebsiteTheme,
+} from "@/lib/website-types";
 import {
   mergeVideoClipsWithAudio,
   renderMotionVideoFromKeyframes,
@@ -88,6 +96,7 @@ type Message = {
   clips?: VideoClip[];
   videoPack?: VideoDirectorPack;
   musicPack?: MusicPack;
+  websitePack?: WebsitePack;
 };
 
 type Chat = {
@@ -1432,7 +1441,16 @@ export default function Home() {
   const [input, setInput] = useState("");
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [attachedDoc, setAttachedDoc] = useState<AttachedDoc | null>(null);
-  const [activeView, setActiveView] = useState<"chat" | "music">("chat");
+  const [activeView, setActiveView] = useState<"chat" | "music" | "website">("chat");
+  const [studioWebsites, setStudioWebsites] = useState<SavedWebsiteItem[]>([]);
+  const [activeWebsitePack, setActiveWebsitePack] = useState<WebsitePack | null>(
+    null
+  );
+  const [activeWebsiteChatId, setActiveWebsiteChatId] = useState<string | null>(
+    null
+  );
+  const [websiteLoading, setWebsiteLoading] = useState<boolean>(false);
+  const [websiteError, setWebsiteError] = useState<string>("");
   const [musicTokens, setMusicTokens] = useState<number>(0);
   const [isInfiniteTokens, setIsInfiniteTokens] = useState<boolean>(false);
   const [canGiftTokens, setCanGiftTokens] = useState<boolean>(false);
@@ -1462,7 +1480,7 @@ export default function Home() {
     }>
   >([]);
   const [composerMode, setComposerMode] = useState<
-    "auto" | "video" | "image" | "edit" | "mcqs"
+    "auto" | "video" | "image" | "edit" | "mcqs" | "website"
   >("auto");
   const [musicStyle, setMusicStyle] = useState("");
   const [musicDuration, setMusicDuration] = useState<number>(35);
@@ -1490,7 +1508,7 @@ export default function Home() {
   const [dragging, setDragging] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingKind, setLoadingKind] = useState<
-    "chat" | "mcqs" | "image" | "edit" | "video"
+    "chat" | "mcqs" | "image" | "edit" | "video" | "website"
   >("chat");
   const [streaming, setStreaming] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -1685,6 +1703,18 @@ export default function Home() {
           setStudioTracks(libData.tracks);
         }
       }
+
+      const webRes = await fetch("/api/website", {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }).catch(() => null);
+      if (webRes?.ok && active) {
+        const webData = (await webRes.json()) as {
+          websites?: SavedWebsiteItem[];
+        };
+        if (Array.isArray(webData.websites)) {
+          setStudioWebsites(webData.websites);
+        }
+      }
     }
 
     void syncBilling();
@@ -1747,6 +1777,9 @@ export default function Home() {
     setCurrentChat(null);
     setAttachedImage(null);
     setAttachedDoc(null);
+    setStudioWebsites([]);
+    setActiveWebsitePack(null);
+    setActiveWebsiteChatId(null);
   }
 
   // Start new conversation.
@@ -2203,6 +2236,158 @@ export default function Home() {
         {
           role: "assistant",
           content: "Sorry, could not create MCQs test: " + msg,
+        },
+      ]);
+    } finally {
+      abortRef.current = null;
+      setLoading(false);
+    }
+  }
+
+  async function buildWebsiteInStudio(params: {
+    prompt: string;
+    template: WebsiteTemplate;
+    theme: WebsiteTheme;
+    currentHtml?: string;
+    chatId?: string | null;
+  }): Promise<boolean> {
+    if (!user || websiteLoading) return false;
+    setWebsiteLoading(true);
+    setWebsiteError("");
+
+    try {
+      const response = await fetchWithFreshAuth("/api/website", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: params.prompt,
+          template: params.template,
+          theme: params.theme,
+          currentHtml: params.currentHtml || "",
+          chatId: params.chatId || null,
+        }),
+      });
+
+      const result = (await response.json()) as {
+        error?: string;
+        chatId?: string;
+        websitePack?: WebsitePack;
+      };
+      if (!response.ok || !result.websitePack) {
+        throw new Error(result.error || "Could not build website.");
+      }
+
+      const savedId = String(result.chatId || "");
+      const pack = result.websitePack;
+      setActiveWebsitePack(pack);
+      setActiveWebsiteChatId(savedId || null);
+      if (savedId) {
+        setStudioWebsites((prev) => [
+          {
+            id: `${savedId}-${Date.now()}`,
+            chatId: savedId,
+            websitePack: pack,
+            updatedAt: new Date().toISOString(),
+          },
+          ...prev.filter((item) => item.chatId !== savedId),
+        ]);
+        updateSidebarOptimistic(savedId, `🌐 ${pack.title.slice(0, 65)}`);
+      }
+      return true;
+    } catch (error: unknown) {
+      setWebsiteError(
+        error instanceof Error ? error.message : "Could not build website."
+      );
+      return false;
+    } finally {
+      setWebsiteLoading(false);
+    }
+  }
+
+  async function generateWebsiteFromChat(
+    text?: string,
+    imageOverride?: string | null
+  ) {
+    const prompt = (text ?? input).trim();
+    const imgToSend = imageOverride !== undefined ? imageOverride : attachedImage;
+    if ((!prompt && !imgToSend) || loading || !user) return;
+
+    setInput("");
+    setAttachedImage(null);
+    setAttachedDoc(null);
+    setMessages((previous) => [
+      ...previous,
+      {
+        role: "user",
+        content: prompt ? `[Website] ${prompt}` : "[Website] From uploaded image",
+        ...(imgToSend ? { image: imgToSend } : {}),
+      },
+    ]);
+    setLoadingKind("website");
+    setLoading(true);
+    setStreaming(false);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const response = await fetchWithFreshAuth("/api/website", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          prompt,
+          template: "auto",
+          theme: "auto",
+          chatId: currentChat,
+          imageData: imgToSend || "",
+        }),
+      });
+
+      const result = (await response.json()) as {
+        error?: string;
+        chatId?: string;
+        websitePack?: WebsitePack;
+        summary?: string;
+      };
+      if (!response.ok || !result.websitePack) {
+        throw new Error(result.error || "Could not build website.");
+      }
+
+      const savedId = String(result.chatId || "");
+      const pack = result.websitePack;
+      setCurrentChat(savedId);
+      setActiveWebsitePack(pack);
+      setActiveWebsiteChatId(savedId);
+      setStudioWebsites((prev) => [
+        {
+          id: `${savedId}-${Date.now()}`,
+          chatId: savedId,
+          websitePack: pack,
+          updatedAt: new Date().toISOString(),
+        },
+        ...prev.filter((item) => item.chatId !== savedId),
+      ]);
+      setMessages((previous) => [
+        ...previous,
+        {
+          role: "assistant",
+          content: result.summary || `Built ${pack.title}`,
+          websitePack: pack,
+        },
+      ]);
+      updateSidebarOptimistic(savedId, `🌐 ${pack.title.slice(0, 65)}`);
+    } catch (error: unknown) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        return;
+      }
+      const msg =
+        error instanceof Error ? error.message : "Website generation failed.";
+      setMessages((previous) => [
+        ...previous,
+        {
+          role: "assistant",
+          content: "Sorry, could not build website: " + msg,
         },
       ]);
     } finally {
@@ -2961,6 +3146,12 @@ export default function Home() {
 
     setPlusMenuOpen(false);
 
+    if (composerMode === "website") {
+      setComposerMode("auto");
+      void generateWebsiteFromChat(prompt, attachedImage);
+      return;
+    }
+
     if (composerMode === "mcqs" || isMcqIntent(prompt)) {
       setComposerMode("auto");
       void generateMcqs(prompt, attachedImage, attachedDoc);
@@ -3173,7 +3364,9 @@ export default function Home() {
                     ? "🎨 Create Image"
                     : composerMode === "edit"
                       ? "🪄 Edit Image"
-                      : "☑ Live MCQs"}
+                      : composerMode === "website"
+                        ? "🌐 Create Website & AI Tool"
+                        : "☑ Live MCQs"}
               </span>
               {composerMode === "edit" && !attachedImage && (
                 <button
@@ -3311,7 +3504,9 @@ export default function Home() {
                 ? "Describe what to edit (e.g. change background to beach, add sunglasses)..."
                 : composerMode === "mcqs"
                   ? "Enter topic or attach notes for Live MCQs test..."
-                  : attachedImage
+                  : composerMode === "website"
+                    ? "Describe any website or AI tool you want to build..."
+                    : attachedImage
                     ? "Ask about this image or describe how to edit it..."
                     : "Ask anything"
         }
@@ -3433,6 +3628,20 @@ export default function Home() {
               >
                 <span className="plus-item-icon">☑</span>
                 <span>Live MCQs test</span>
+              </button>
+              <button
+                type="button"
+                className={`plus-popover-item ${activeView === "website" ? "active" : ""}`}
+                role="menuitem"
+                onClick={() => {
+                  setPlusMenuOpen(false);
+                  setWebsiteError("");
+                  setActiveView("website");
+                }}
+              >
+                <span className="plus-item-icon">🌐</span>
+                <span>Create website &amp; AI tool</span>
+                <span className="plus-price-pill pro">STUDIO</span>
               </button>
             </div>
           )}
@@ -3917,7 +4126,27 @@ export default function Home() {
           </div>
         )}
 
-        {activeView === "music" ? (
+        {activeView === "website" ? (
+          <WebsiteStudio
+            activePack={activeWebsitePack}
+            activeChatId={activeWebsiteChatId}
+            savedWebsites={studioWebsites}
+            loading={websiteLoading}
+            error={websiteError}
+            onBackToChat={() => setActiveView("chat")}
+            onResetBuilder={() => {
+              setActiveWebsitePack(null);
+              setActiveWebsiteChatId(null);
+              setWebsiteError("");
+            }}
+            onLoadSaved={(item) => {
+              setActiveWebsitePack(item.websitePack);
+              setActiveWebsiteChatId(item.chatId);
+              setWebsiteError("");
+            }}
+            onBuildWebsite={buildWebsiteInStudio}
+          />
+        ) : activeView === "music" ? (
           <section className="suno-studio-page">
             <div className="suno-studio-grid">
               <div className="suno-studio-form-card">
@@ -4238,6 +4467,18 @@ export default function Home() {
                         onRegenerate={() => regenerateFromMessage(index)}
                       />
                     )}
+                    {message.role === "assistant" && message.websitePack && (
+                      <WebsiteCard
+                        pack={message.websitePack}
+                        disabled={loading}
+                        onOpenInStudio={(pack) => {
+                          setActiveWebsitePack(pack);
+                          setActiveWebsiteChatId(currentChat);
+                          setWebsiteError("");
+                          setActiveView("website");
+                        }}
+                      />
+                    )}
                     {message.role === "assistant" && message.musicPack && (
                       <GeneratedMusicCard
                         audio={message.audio}
@@ -4325,7 +4566,9 @@ export default function Home() {
                   <span className="thinking-dot" />
                   {loadingKind === "mcqs"
                     ? "Building your live MCQs test..."
-                    : loadingKind === "video"
+                    : loadingKind === "website"
+                      ? "Building your website & AI tool..."
+                      : loadingKind === "video"
                       ? videoProgressText || "Creating AI video & Google Flow scenes..."
                       : loadingKind === "edit"
                         ? "Editing image..."
