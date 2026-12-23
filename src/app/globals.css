@@ -3461,9 +3461,35 @@ button:disabled {
 }
 
 .plans-modal-sub {
-  margin: 0 0 16px;
+  margin: 0 0 14px;
   font-size: 13px;
   color: var(--muted);
+}
+
+.trial-banner-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(135, 117, 255, 0.16), rgba(56, 189, 248, 0.12));
+  border: 1px solid #594b9e;
+}
+
+.trial-banner-box strong {
+  display: block;
+  font-size: 13px;
+  color: #ffffff;
+  margin-bottom: 3px;
+}
+
+.trial-banner-box p {
+  margin: 0;
+  font-size: 12px;
+  color: #cbd5f0;
 }
 
 .plans-grid {

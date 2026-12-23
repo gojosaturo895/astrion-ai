@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import {
+  FREE_TRIAL_DAYS,
+  FREE_TRIAL_MS,
   getUserPlanStatus,
   PLUS_MONTHLY_PRICE_USD,
   PLUS_MUSIC_TOKENS,
@@ -81,6 +83,11 @@ export async function GET(request: NextRequest) {
       isVideoPro: status.canVideo,
       isAdmin: status.isAdmin,
       expiresAt: status.expiresAt,
+      isTrialActive: status.isTrialActive,
+      trialUsed: status.trialUsed,
+      trialExpiresAt: status.trialExpiresAt,
+      canStartTrial: status.canStartTrial,
+      trialDays: FREE_TRIAL_DAYS,
       priceMonthly: PLUS_MONTHLY_PRICE_USD,
       plusPriceMonthly: PLUS_MONTHLY_PRICE_USD,
       proPriceMonthly: PRO_MONTHLY_PRICE_USD,
@@ -108,6 +115,64 @@ export async function POST(request: NextRequest) {
 
     const body = await readJsonBodySafe(request, 16 * 1024);
     const action = String(body.action || "checkout");
+
+    if (action === "start_trial") {
+      const status = getUserPlanStatus(user);
+      if (status.plan !== "free") {
+        return errorResponse("You already have an active paid plan.", 400);
+      }
+      if (status.trialUsed) {
+        return errorResponse(
+          "Your 3-day free trial has already been used. Please upgrade to Plus or Pro.",
+          400
+        );
+      }
+
+      const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const serviceKey =
+        process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
+      if (!url || !serviceKey) {
+        return errorResponse("Server billing configuration is missing.", 500);
+      }
+
+      const supabaseAdmin = createClient(url, serviceKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+
+      const nowIso = new Date().toISOString();
+      const trialExpiresAt = new Date(Date.now() + FREE_TRIAL_MS).toISOString();
+      const existingMeta = (user.app_metadata || {}) as Record<string, unknown>;
+
+      const { error: updErr } = await supabaseAdmin.auth.admin.updateUserById(
+        user.id,
+        {
+          app_metadata: {
+            ...existingMeta,
+            trial_used: true,
+            trial_started_at: nowIso,
+            trial_expires_at: trialExpiresAt,
+          },
+        }
+      );
+
+      if (updErr) {
+        console.error("Failed to start 3-day free trial:", updErr);
+        return errorResponse("Could not start free trial.", 500);
+      }
+
+      return NextResponse.json({
+        success: true,
+        plan: "free",
+        isTrialActive: true,
+        trialUsed: true,
+        trialExpiresAt,
+        canStartTrial: false,
+        canVideo: true,
+        canWebsite: true,
+        isVideoPro: true,
+      });
+    }
+
     const requestedPlan = String(body.plan || "plus").toLowerCase() === "pro" ? "pro" : "plus";
     const stripeKey = process.env.STRIPE_SECRET_KEY || "";
 
@@ -214,6 +279,10 @@ export async function POST(request: NextRequest) {
           canWebsite: currentPlan.canWebsite,
           isVideoPro: currentPlan.canVideo,
           expiresAt: currentPlan.expiresAt,
+          isTrialActive: currentPlan.isTrialActive,
+          trialUsed: currentPlan.trialUsed,
+          trialExpiresAt: currentPlan.trialExpiresAt,
+          canStartTrial: currentPlan.canStartTrial,
           musicTokens: tokenState.tokens,
         });
       }
@@ -301,6 +370,13 @@ export async function POST(request: NextRequest) {
         canWebsite: targetPlan === "pro",
         isVideoPro: true,
         expiresAt,
+        isTrialActive: false,
+        trialUsed: Boolean(existingMeta.trial_used),
+        trialExpiresAt:
+          typeof existingMeta.trial_expires_at === "string"
+            ? existingMeta.trial_expires_at
+            : null,
+        canStartTrial: false,
         musicTokens: nextTokens,
       });
     }

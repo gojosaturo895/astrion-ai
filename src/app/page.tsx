@@ -135,6 +135,32 @@ const DIRECT_VIDEO_PRO_EMAILS = new Set([
   "chaudharygull84@gmail.com",
 ]);
 
+function getDirectTrialState(u: User | null): {
+  isActive: boolean;
+  used: boolean;
+  expiresAt: string | null;
+} {
+  if (!u) return { isActive: false, used: false, expiresAt: null };
+  const meta = u.app_metadata || {};
+  const exp =
+    typeof meta.trial_expires_at === "string" ? meta.trial_expires_at : null;
+  const used = Boolean(meta.trial_used === true || meta.trial_started_at || exp);
+  const ms = exp ? new Date(exp).getTime() : 0;
+  const isActive = Number.isFinite(ms) && ms > Date.now();
+  return { isActive, used, expiresAt: exp };
+}
+
+function formatTrialCountdown(expiresAt: string | null): string {
+  if (!expiresAt) return "3 days";
+  const diffMs = new Date(expiresAt).getTime() - Date.now();
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return "Expired";
+  const totalHours = Math.ceil(diffMs / (60 * 60 * 1000));
+  const days = Math.floor(totalHours / 24);
+  const hours = totalHours % 24;
+  if (days > 0) return `${days}d ${hours}h left`;
+  return `${Math.max(1, totalHours)}h left`;
+}
+
 function getDirectAstrionPlan(u: User | null): "free" | "plus" | "pro" {
   if (!u) return "free";
   const email = u.email?.toLowerCase() || "";
@@ -1521,15 +1547,31 @@ export default function Home() {
   const [astrionPlan, setAstrionPlan] = useState<"free" | "plus" | "pro">("free");
   const [videoPro, setVideoPro] = useState(false);
   const [canWebsitePlan, setCanWebsitePlan] = useState(false);
+  const [trialActiveState, setTrialActiveState] = useState(false);
+  const [trialUsedState, setTrialUsedState] = useState(false);
+  const [trialExpiresAtState, setTrialExpiresAtState] = useState<string | null>(null);
+  const [trialLoading, setTrialLoading] = useState(false);
   const directPlan = getDirectAstrionPlan(user);
+  const directTrial = getDirectTrialState(user);
   const effectivePlan: "free" | "plus" | "pro" =
     astrionPlan === "pro" || directPlan === "pro"
       ? "pro"
-      : astrionPlan === "plus" || directPlan === "plus" || videoPro
+      : astrionPlan === "plus" || directPlan === "plus"
         ? "plus"
         : "free";
-  const effectiveVideoPro = videoPro || effectivePlan === "plus" || effectivePlan === "pro";
-  const effectiveCanWebsite = canWebsitePlan || effectivePlan === "pro";
+  const effectiveTrialUsed = trialUsedState || directTrial.used;
+  const effectiveTrialExpiresAt = trialExpiresAtState || directTrial.expiresAt;
+  const effectiveTrialActive =
+    effectivePlan === "free" && (trialActiveState || directTrial.isActive);
+  const effectiveCanStartTrial =
+    effectivePlan === "free" && !effectiveTrialUsed && !effectiveTrialActive;
+  const effectiveVideoPro =
+    videoPro ||
+    effectiveTrialActive ||
+    effectivePlan === "plus" ||
+    effectivePlan === "pro";
+  const effectiveCanWebsite =
+    canWebsitePlan || effectiveTrialActive || effectivePlan === "pro";
   const [stripeConfigured, setStripeConfigured] = useState(false);
   const [paymentUrl, setPaymentUrl] = useState("");
   const [supportEmail, setSupportEmail] = useState("");
@@ -1699,6 +1741,9 @@ export default function Home() {
         canVideo?: boolean;
         canWebsite?: boolean;
         isVideoPro?: boolean;
+        isTrialActive?: boolean;
+        trialUsed?: boolean;
+        trialExpiresAt?: string | null;
         stripeConfigured?: boolean;
         paymentUrl?: string;
         supportEmail?: string;
@@ -1708,7 +1753,10 @@ export default function Home() {
         setAstrionPlan(info.plan);
       }
       setVideoPro(Boolean(info.canVideo ?? info.isVideoPro));
-      setCanWebsitePlan(Boolean(info.canWebsite ?? info.plan === "pro"));
+      setCanWebsitePlan(Boolean(info.canWebsite ?? (info.plan === "pro" || info.isTrialActive)));
+      setTrialActiveState(Boolean(info.isTrialActive));
+      setTrialUsedState(Boolean(info.trialUsed));
+      setTrialExpiresAtState(info.trialExpiresAt ?? null);
       setStripeConfigured(Boolean(info.stripeConfigured));
       setPaymentUrl(info.paymentUrl || "");
       setSupportEmail(info.supportEmail || "");
@@ -2452,6 +2500,39 @@ export default function Home() {
     } finally {
       abortRef.current = null;
       setLoading(false);
+    }
+  }
+
+  // Start 3-day free trial for free users.
+  async function startFreeTrial() {
+    if (trialLoading || !user) return;
+    setTrialLoading(true);
+    setCheckoutError("");
+    try {
+      const res = await fetchWithFreshAuth("/api/billing", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "start_trial" }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        trialExpiresAt?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || "Could not activate 3-day free trial.");
+      }
+      setTrialActiveState(true);
+      setTrialUsedState(true);
+      setTrialExpiresAtState(data.trialExpiresAt || null);
+      setVideoPro(true);
+      setCanWebsitePlan(true);
+      setUpgradeModalOpen(false);
+    } catch (err: unknown) {
+      setCheckoutError(
+        err instanceof Error ? err.message : "Could not activate 3-day free trial."
+      );
+    } finally {
+      setTrialLoading(false);
     }
   }
 
@@ -3629,7 +3710,11 @@ export default function Home() {
                 <span className="plus-item-icon">🎬</span>
                 <span>Create AI video · 1–20s</span>
                 <span className={`plus-price-pill ${effectiveVideoPro ? "pro" : ""}`}>
-                  {effectiveVideoPro ? "PLUS" : "$10/mo"}
+                  {effectivePlan !== "free"
+                    ? "PLUS"
+                    : effectiveTrialActive
+                      ? "TRIAL"
+                      : "$10/mo"}
                 </span>
               </button>
               <button
@@ -3706,7 +3791,11 @@ export default function Home() {
                 <span className="plus-item-icon">🌐</span>
                 <span>Create website &amp; AI tool</span>
                 <span className={`plus-price-pill ${effectiveCanWebsite ? "pro" : ""}`}>
-                  {effectiveCanWebsite ? "PRO" : "PRO · $20"}
+                  {effectivePlan === "pro"
+                    ? "PRO"
+                    : effectiveTrialActive
+                      ? "TRIAL"
+                      : "PRO · $20"}
                 </span>
               </button>
             </div>
@@ -3881,6 +3970,45 @@ export default function Home() {
             <p className="plans-modal-sub">
               Unlock AI Video Making, Music Tokens, and the Multi-Language Website &amp; AI Tool Studio.
             </p>
+
+            {effectivePlan === "free" && (
+              <div className="trial-banner-box">
+                {effectiveCanStartTrial ? (
+                  <>
+                    <div>
+                      <strong>🎁 3-Day Free Trial Available</strong>
+                      <p>
+                        Try AI Video Making + Website &amp; AI Tool Studio free for 3 days — or upgrade to Plus / Pro below.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="token-claim-btn"
+                      disabled={trialLoading}
+                      onClick={() => void startFreeTrial()}
+                    >
+                      {trialLoading ? "Activating..." : "Start 3-Day Free Trial"}
+                    </button>
+                  </>
+                ) : effectiveTrialActive ? (
+                  <div>
+                    <strong>
+                      🎁 3-Day Free Trial Active ({formatTrialCountdown(effectiveTrialExpiresAt)})
+                    </strong>
+                    <p>
+                      You currently have full trial access. Upgrade to Plus or Pro anytime to keep going after your trial!
+                    </p>
+                  </div>
+                ) : (
+                  <div>
+                    <strong>Your 3-day free trial has ended</strong>
+                    <p>
+                      Buy ASTRION Plus ($10/mo) or ASTRION Pro ($20/mo) below to unlock Video &amp; Website creation.
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="plans-grid">
               <div className={`plan-tier-card ${effectivePlan === "plus" ? "current" : ""}`}>
@@ -4129,19 +4257,23 @@ export default function Home() {
             <div>{user.email}</div>
             <button
               type="button"
-              className={`plan-status-btn ${effectivePlan !== "free" ? "pro" : ""}`}
+              className={`plan-status-btn ${effectivePlan !== "free" || effectiveTrialActive ? "pro" : ""}`}
               onClick={() => {
-                if (!effectiveCanWebsite) {
+                if (effectivePlan !== "pro") {
                   setCheckoutError("");
                   setUpgradeModalOpen(true);
                 }
               }}
             >
-              {effectiveCanWebsite
+              {effectivePlan === "pro"
                 ? "👑 ASTRION Pro"
-                : effectiveVideoPro
+                : effectivePlan === "plus"
                   ? "⚡ ASTRION Plus · Get Pro"
-                  : "✨ Upgrade Plus / Pro"}
+                  : effectiveTrialActive
+                    ? `🎁 Free Trial · ${formatTrialCountdown(effectiveTrialExpiresAt)}`
+                    : effectiveCanStartTrial
+                      ? "🎁 3-Day Free Trial / Plus · Pro"
+                      : "✨ Upgrade Plus / Pro"}
             </button>
           </div>
           <button type="button" onClick={logout} className="logout-button">
