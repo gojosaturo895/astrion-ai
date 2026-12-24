@@ -224,8 +224,8 @@ export async function POST(request: NextRequest) {
         params.set(
           "line_items[0][price_data][product_data][description]",
           requestedPlan === "pro"
-            ? "Create Websites & AI Tools + AI Video Studio + 1000 Music Tokens ($20/month)"
-            : "AI Video Making Studio + 500 Music Tokens ($10/month)"
+            ? "Create Websites & AI Tools + AI Video Studio + 1000 Music Tokens ($10/month)"
+            : "AI Video Making Studio + 500 Music Tokens ($5/month)"
         );
         params.set("line_items[0][quantity]", "1");
       }

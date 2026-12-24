@@ -546,7 +546,7 @@ export default function AdminPage() {
             <strong>{needsApprovalUsers.length}</strong>
           </div>
           <div className="admin-stat-card">
-            <span>VIDEO PRO ($10/MO)</span>
+            <span>PAID PLANS ($5 / $10)</span>
             <strong>{stats.videoProUsers ?? 0}</strong>
           </div>
           <div className="admin-stat-card">
@@ -759,7 +759,7 @@ export default function AdminPage() {
                                 disabled={busy}
                                 onClick={() => void runUserAction(u, "make_plus")}
                               >
-                                {busy ? "..." : "⚡ Plus ($10)"}
+                                {busy ? "..." : "⚡ Plus ($5)"}
                               </button>
                               <button
                                 type="button"
@@ -771,7 +771,7 @@ export default function AdminPage() {
                                 disabled={busy}
                                 onClick={() => void runUserAction(u, "make_pro")}
                               >
-                                {busy ? "..." : "👑 Pro ($20)"}
+                                {busy ? "..." : "👑 Pro ($10)"}
                               </button>
                               {u.videoPro && (
                                 <button

@@ -1,5 +1,5 @@
-export const PLUS_MONTHLY_PRICE_USD = 10;
-export const PRO_MONTHLY_PRICE_USD = 20;
+export const PLUS_MONTHLY_PRICE_USD = 5;
+export const PRO_MONTHLY_PRICE_USD = 10;
 export const VIDEO_MONTHLY_PRICE_USD = PLUS_MONTHLY_PRICE_USD;
 export const PLUS_MUSIC_TOKENS = 500;
 export const PRO_MUSIC_TOKENS = 1000;

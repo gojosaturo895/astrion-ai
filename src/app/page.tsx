@@ -1696,7 +1696,7 @@ export default function Home() {
     };
   }, [user, supabase]);
 
-  // Load Video Pro ($10/month) subscription status and verify Stripe redirect if present.
+  // Load subscription status (Plus $5 / Pro $10 / 3-Day Trial) and verify Stripe redirect if present.
   useEffect(() => {
     if (!user) return;
     let active = true;
@@ -2536,7 +2536,7 @@ export default function Home() {
     }
   }
 
-  // Start Stripe checkout for ASTRION Plus ($10/mo) or ASTRION Pro ($20/mo).
+  // Start Stripe checkout for ASTRION Plus ($5/mo) or ASTRION Pro ($10/mo).
   async function startPlanCheckout(plan: "plus" | "pro") {
     setCheckoutPlanLoading(plan);
     setCheckoutError("");
@@ -3714,7 +3714,7 @@ export default function Home() {
                     ? "PLUS"
                     : effectiveTrialActive
                       ? "TRIAL"
-                      : "$10/mo"}
+                      : "$5/mo"}
                 </span>
               </button>
               <button
@@ -3795,7 +3795,7 @@ export default function Home() {
                     ? "PRO"
                     : effectiveTrialActive
                       ? "TRIAL"
-                      : "PRO · $20"}
+                      : "PRO · $10"}
                 </span>
               </button>
             </div>
@@ -4003,7 +4003,7 @@ export default function Home() {
                   <div>
                     <strong>Your 3-day free trial has ended</strong>
                     <p>
-                      Buy ASTRION Plus ($10/mo) or ASTRION Pro ($20/mo) below to unlock Video &amp; Website creation.
+                      Buy ASTRION Plus ($5/mo) or ASTRION Pro ($10/mo) below to unlock Video &amp; Website creation.
                     </p>
                   </div>
                 )}
@@ -4019,7 +4019,7 @@ export default function Home() {
                   )}
                 </div>
                 <div className="pro-price-row">
-                  <strong>$10</strong>
+                  <strong>$5</strong>
                   <span>/ month</span>
                 </div>
                 <ul className="pro-feature-list">
@@ -4045,7 +4045,7 @@ export default function Home() {
                   >
                     {checkoutPlanLoading === "plus"
                       ? "Opening Checkout..."
-                      : "Get ASTRION Plus — $10/mo"}
+                      : "Get ASTRION Plus — $5/mo"}
                   </button>
                 ) : paymentUrl && isSafeCheckoutUrl(paymentUrl) ? (
                   <a
@@ -4054,7 +4054,7 @@ export default function Home() {
                     rel="noopener noreferrer"
                     className="primary-button pro-link-btn"
                   >
-                    Pay $10/mo for Plus ↗
+                    Pay $5/mo for Plus ↗
                   </a>
                 ) : null}
               </div>
@@ -4067,7 +4067,7 @@ export default function Home() {
                   </span>
                 </div>
                 <div className="pro-price-row">
-                  <strong>$20</strong>
+                  <strong>$10</strong>
                   <span>/ month</span>
                 </div>
                 <ul className="pro-feature-list">
@@ -4089,7 +4089,7 @@ export default function Home() {
                   >
                     {checkoutPlanLoading === "pro"
                       ? "Opening Checkout..."
-                      : "Upgrade to ASTRION Pro — $20/mo"}
+                      : "Upgrade to ASTRION Pro — $10/mo"}
                   </button>
                 ) : paymentUrl && isSafeCheckoutUrl(paymentUrl) ? (
                   <a
@@ -4098,7 +4098,7 @@ export default function Home() {
                     rel="noopener noreferrer"
                     className="primary-button pro-link-btn"
                   >
-                    Pay $20/mo for Pro ↗
+                    Pay $10/mo for Pro ↗
                   </a>
                 ) : null}
               </div>
@@ -4114,7 +4114,7 @@ export default function Home() {
                   <strong>Account:</strong> {user.email}
                 </p>
                 <p className="pro-activation-hint">
-                  Send your <strong>Plus ($10/mo)</strong> or <strong>Pro ($20/mo)</strong> payment &amp; account email
+                  Send your <strong>Plus ($5/mo)</strong> or <strong>Pro ($10/mo)</strong> payment &amp; account email
                   {supportEmail ? ` to ${supportEmail}` : " to Admin"} for instant activation.
                 </p>
                 <button
