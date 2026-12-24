@@ -14,6 +14,7 @@ import { createClient } from "@/lib/supabase/client";
 import ImageEditorModal from "@/components/ImageEditorModal";
 import ComplaintBox from "@/components/ComplaintBox";
 import { AstrionLogo } from "@/components/AstrionLogo";
+import { InstallAppButton } from "@/components/PwaInstaller";
 import WebsiteCard from "@/components/WebsiteCard";
 import WebsiteStudio from "@/components/WebsiteStudio";
 import type {
@@ -3475,6 +3476,7 @@ export default function Home() {
             </button>
           </p>
 
+          <InstallAppButton compact />
           <ComplaintBox supabase={supabase} />
         </div>
       </main>
@@ -3647,8 +3649,8 @@ export default function Home() {
                   : composerMode === "website"
                     ? "Describe any website or AI tool you want to build..."
                     : attachedImage
-                    ? "Ask about this image or describe how to edit it..."
-                    : "Ask anything"
+                      ? "Ask about this image or describe how to edit it..."
+                      : "Ask anything"
         }
         rows={1}
         maxLength={12000}
@@ -3891,9 +3893,8 @@ export default function Home() {
                   <button
                     key={amt}
                     type="button"
-                    className={`mini-ratio-btn ${
-                      !giftGrantInfinite && giftAmount === amt ? "active" : ""
-                    }`}
+                    className={`mini-ratio-btn ${!giftGrantInfinite && giftAmount === amt ? "active" : ""
+                      }`}
                     onClick={() => {
                       setGiftGrantInfinite(false);
                       setGiftAmount(amt);
@@ -4248,6 +4249,8 @@ export default function Home() {
             </div>
           ))}
         </div>
+
+        <InstallAppButton />
 
         <div className="account-area">
           <div className="account-avatar">
@@ -4835,12 +4838,12 @@ export default function Home() {
                     : loadingKind === "website"
                       ? "Building your website & AI tool..."
                       : loadingKind === "video"
-                      ? videoProgressText || "Creating AI video & Google Flow scenes..."
-                      : loadingKind === "edit"
-                        ? "Editing image..."
-                        : loadingKind === "image"
-                          ? "Creating image..."
-                          : "Thinking..."}
+                        ? videoProgressText || "Creating AI video & Google Flow scenes..."
+                        : loadingKind === "edit"
+                          ? "Editing image..."
+                          : loadingKind === "image"
+                            ? "Creating image..."
+                            : "Thinking..."}
                 </div>
               )}
 

@@ -3560,6 +3560,57 @@ button:disabled {
   }
 }
 
+.install-app-wrap {
+  margin: 10px 0 8px;
+}
+
+.install-app-inline {
+  margin: 12px 0 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.install-app-btn,
+.install-app-pill {
+  width: 100%;
+  border: 1px solid #493f88;
+  background: linear-gradient(135deg, #1d1a3b, #14223d);
+  color: #e9e6ff;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+  transition: transform 0.14s ease, border-color 0.14s ease;
+}
+
+.install-app-pill {
+  width: auto;
+  border-radius: 999px;
+  padding: 7px 14px;
+}
+
+.install-app-btn:hover,
+.install-app-pill:hover {
+  border-color: #8775ff;
+  color: #ffffff;
+}
+
+.install-app-hint {
+  margin-top: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  background: #101627;
+  border: 1px solid #2b3554;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #cbd5f0;
+  display: grid;
+  gap: 4px;
+  text-align: left;
+}
+
 .website-fullscreen-modal {
   position: fixed;
   inset: 0;

@@ -10,6 +10,7 @@ const contentSecurityPolicy = [
   "img-src 'self' data: blob: https://*.supabase.co https://*.hf.space https://gen.pollinations.ai https://image.pollinations.ai",
   "media-src 'self' data: blob: https://*.supabase.co https://*.hf.space",
   "connect-src 'self' data: blob: https://*.supabase.co wss://*.supabase.co https://*.hf.space https://api.stripe.com",
+  "worker-src 'self'",
   "frame-src 'self' https://checkout.stripe.com",
   "form-action 'self' https://checkout.stripe.com",
   "object-src 'none'",
@@ -71,6 +72,13 @@ const nextConfig: NextConfig = {
       {
         source: "/:path*",
         headers: securityHeaders,
+      },
+      {
+        source: "/sw.js",
+        headers: [
+          { key: "Cache-Control", value: "no-cache, no-store, must-revalidate" },
+          { key: "Service-Worker-Allowed", value: "/" },
+        ],
       },
     ];
   },
