@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import Link from "next/link";
 import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 import ImageEditorModal from "@/components/ImageEditorModal";
@@ -3477,6 +3478,13 @@ export default function Home() {
           </p>
 
           <InstallAppButton compact />
+          <div className="legal-links-row">
+            <Link href="/privacy">Privacy Policy</Link>
+            <span>·</span>
+            <Link href="/terms">Terms</Link>
+            <span>·</span>
+            <Link href="/delete-account">Delete Account</Link>
+          </div>
           <ComplaintBox supabase={supabase} />
         </div>
       </main>
@@ -4854,7 +4862,14 @@ export default function Home() {
               {composerForm}
               <div className="footer-bottom-row">
                 <p className="footer-note">
-                  ASTRION AI can make mistakes. Check important info.
+                  ASTRION AI can make mistakes. Check important info.{" "}
+                  <Link href="/privacy" className="footer-legal-link">
+                    Privacy
+                  </Link>{" "}
+                  ·{" "}
+                  <Link href="/terms" className="footer-legal-link">
+                    Terms
+                  </Link>
                 </p>
                 <ComplaintBox supabase={supabase} userEmail={user.email} />
               </div>
