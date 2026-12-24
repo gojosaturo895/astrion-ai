@@ -41,3 +41,16 @@ yarn-error.log*
 next-env.d.ts
 
 .vercel
+
+
+# android signing keys & build artifacts
+android-app/twa/*.keystore
+android-app/twa/KEYSTORE-CREDENTIALS.txt
+android-app/twa/*.aab
+android-app/twa/*.apk
+android-app/twa/app/
+android-app/twa/.gradle/
+android-app/twa/build/
+android-app/twa/app/build/
+android-app/twa/gradle/wrapper/*.zip
+android-app/twa/*.idsig

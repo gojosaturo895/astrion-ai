@@ -1,0 +1,46 @@
+{
+  "packageId": "com.astrionai.app",
+  "host": "www.astrion-ai.com",
+  "name": "ASTRION AI",
+  "launcherName": "ASTRION AI",
+  "display": "standalone",
+  "themeColor": "#080B14",
+  "themeColorDark": "#080B14",
+  "navigationColor": "#080B14",
+  "navigationColorDark": "#080B14",
+  "navigationDividerColor": "#080B14",
+  "navigationDividerColorDark": "#080B14",
+  "backgroundColor": "#080B14",
+  "enableNotifications": true,
+  "startUrl": "/",
+  "iconUrl": "https://www.astrion-ai.com/icons/icon-512.png",
+  "maskableIconUrl": "https://www.astrion-ai.com/icons/icon-maskable-512.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "c:\\Users\\Prime\\Desktop\\astrion-ai\\android-app\\twa\\astrion-release.keystore",
+    "alias": "astrion"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://www.astrion-ai.com/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://www.astrion-ai.com/",
+  "minSdkVersion": 24,
+  "orientation": "portrait",
+  "fingerprints": [
+    {
+      "name": "astrion-release",
+      "value": "9A:9C:0C:DE:81:13:2D:28:32:80:E6:2C:82:FD:5F:C7:3A:46:7E:9C:DF:1D:AF:D1:D9:E7:FA:54:6F:FB:9B:7E"
+    }
+  ],
+  "additionalTrustedOrigins": ["https://astrion-ai.com"]
+}
