@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { GoogleGenAI } from "@google/genai";
-import { getUserPlanStatus, PRO_MONTHLY_PRICE_USD } from "@/lib/billing";
+import { WEBSITE_TOKEN_COST } from "@/lib/music-tokens";
+import { checkAndDeductTokens, refundTokens } from "@/lib/token-wallet";
 import {
   checkMemoryRateLimit,
   escapePromptDelimiters,
@@ -663,18 +664,6 @@ export async function POST(request: NextRequest) {
       return errorResponse("This account has been suspended.", 403);
     }
 
-    const planStatus = getUserPlanStatus(authData.user);
-    if (!planStatus.canWebsite) {
-      return NextResponse.json(
-        {
-          error: `Website & AI Tool Builder requires ASTRION Pro ($${PRO_MONTHLY_PRICE_USD}/month).`,
-          code: "WEBSITE_PRO_REQUIRED",
-          priceMonthly: PRO_MONTHLY_PRICE_USD,
-        },
-        { status: 402 }
-      );
-    }
-
     const quotaPromise = supabase.rpc("consume_ai_request");
     const conversationPromise = chatId
       ? supabase
@@ -714,6 +703,24 @@ export async function POST(request: NextRequest) {
         : [];
     if (history.length >= 100) {
       return errorResponse("Conversation limit reached.", 400);
+    }
+
+    const tokenCharge = await checkAndDeductTokens(
+      authData.user.id,
+      authData.user.email,
+      WEBSITE_TOKEN_COST,
+      "create a website or AI tool"
+    );
+    if (!tokenCharge.ok) {
+      return NextResponse.json(
+        {
+          error: tokenCharge.error,
+          code: tokenCharge.code || "INSUFFICIENT_TOKENS",
+          tokens: tokenCharge.tokens,
+          required: tokenCharge.required,
+        },
+        { status: tokenCharge.status }
+      );
     }
 
     const safePrompt = escapePromptDelimiters(prompt);
@@ -815,6 +822,13 @@ ${extracted.files.map((f) => `<<<FILE path="${f.path}" lang="${f.language}">>>\n
     }
 
     if (!extracted) {
+      if (tokenCharge.tokensSpent > 0) {
+        await refundTokens(
+          authData.user.id,
+          tokenCharge.walletMeta,
+          tokenCharge.previousTokens
+        );
+      }
       if (streamAttempt.lastError) throw streamAttempt.lastError;
       return errorResponse(
         "Could not generate website code. Please try again.",
@@ -886,6 +900,9 @@ ${extracted.files.map((f) => `<<<FILE path="${f.path}" lang="${f.language}">>>\n
       chatId: savedChatId,
       websitePack,
       summary: assistantSummary,
+      tokensRemaining: tokenCharge.tokensRemaining,
+      tokensSpent: tokenCharge.tokensSpent,
+      isInfinite: tokenCharge.isInfinite,
     });
   } catch (error) {
     if (error instanceof RequestValidationError) {

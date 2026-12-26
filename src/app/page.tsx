@@ -131,58 +131,6 @@ const MCQ_DEFINITIONAL =
 const NON_QUIZ_TESTS =
   /\b(speed\s+test|internet\s+test|blood\s+test|covid\s+test|pregnancy\s+test|typing\s+test|mic\s+test|sound\s+test|unit\s+test|test\s+(this|my)\s+(code|app|website|api|function|script))\b/i;
 
-const DIRECT_VIDEO_PRO_EMAILS = new Set([
-  "mihirrajwansh8@gmail.com",
-  "lovenand3@gmail.com",
-  "chaudharygull84@gmail.com",
-]);
-
-function getDirectTrialState(u: User | null): {
-  isActive: boolean;
-  used: boolean;
-  expiresAt: string | null;
-} {
-  if (!u) return { isActive: false, used: false, expiresAt: null };
-  const meta = u.app_metadata || {};
-  const exp =
-    typeof meta.trial_expires_at === "string" ? meta.trial_expires_at : null;
-  const used = Boolean(meta.trial_used === true || meta.trial_started_at || exp);
-  const ms = exp ? new Date(exp).getTime() : 0;
-  const isActive = Number.isFinite(ms) && ms > Date.now();
-  return { isActive, used, expiresAt: exp };
-}
-
-function formatTrialCountdown(expiresAt: string | null): string {
-  if (!expiresAt) return "3 days";
-  const diffMs = new Date(expiresAt).getTime() - Date.now();
-  if (!Number.isFinite(diffMs) || diffMs <= 0) return "Expired";
-  const totalHours = Math.ceil(diffMs / (60 * 60 * 1000));
-  const days = Math.floor(totalHours / 24);
-  const hours = totalHours % 24;
-  if (days > 0) return `${days}d ${hours}h left`;
-  return `${Math.max(1, totalHours)}h left`;
-}
-
-function getDirectAstrionPlan(u: User | null): "free" | "plus" | "pro" {
-  if (!u) return "free";
-  const email = u.email?.toLowerCase() || "";
-  if (email && DIRECT_VIDEO_PRO_EMAILS.has(email)) return "pro";
-  const exp =
-    typeof u.app_metadata?.video_plan_expires_at === "string"
-      ? u.app_metadata.video_plan_expires_at
-      : null;
-  if (exp) {
-    const ms = new Date(exp).getTime();
-    if (!Number.isFinite(ms) || ms <= Date.now()) return "free";
-  }
-  const astrionPlan = String(u.app_metadata?.astrion_plan || "").toLowerCase();
-  if (astrionPlan === "pro") return "pro";
-  if (astrionPlan === "plus") return "plus";
-  const legacyPlan = String(u.app_metadata?.video_plan || "").toLowerCase();
-  if (legacyPlan === "pro") return "plus";
-  return "free";
-}
-
 type SpeechRecognitionEventLike = {
   results: ArrayLike<{
     isFinal?: boolean;
@@ -1513,7 +1461,7 @@ export default function Home() {
   const [tokenNotice, setTokenNotice] = useState<string>("");
   const [giftModalOpen, setGiftModalOpen] = useState<boolean>(false);
   const [giftEmail, setGiftEmail] = useState<string>("");
-  const [giftAmount, setGiftAmount] = useState<number>(150);
+  const [giftAmount, setGiftAmount] = useState<number>(200);
   const [giftGrantInfinite, setGiftGrantInfinite] = useState<boolean>(false);
   const [giftLoading, setGiftLoading] = useState<boolean>(false);
   const [giftFeedback, setGiftFeedback] = useState<string>("");
@@ -1546,39 +1494,11 @@ export default function Home() {
   const [videoVoice, setVideoVoice] = useState<"auto" | "hindi" | "english" | "mute">("auto");
   const [videoProgressText, setVideoProgressText] = useState("");
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
-  const [astrionPlan, setAstrionPlan] = useState<"free" | "plus" | "pro">("free");
-  const [videoPro, setVideoPro] = useState(false);
-  const [canWebsitePlan, setCanWebsitePlan] = useState(false);
-  const [trialActiveState, setTrialActiveState] = useState(false);
-  const [trialUsedState, setTrialUsedState] = useState(false);
-  const [trialExpiresAtState, setTrialExpiresAtState] = useState<string | null>(null);
-  const [trialLoading, setTrialLoading] = useState(false);
-  const directPlan = getDirectAstrionPlan(user);
-  const directTrial = getDirectTrialState(user);
-  const effectivePlan: "free" | "plus" | "pro" =
-    astrionPlan === "pro" || directPlan === "pro"
-      ? "pro"
-      : astrionPlan === "plus" || directPlan === "plus"
-        ? "plus"
-        : "free";
-  const effectiveTrialUsed = trialUsedState || directTrial.used;
-  const effectiveTrialExpiresAt = trialExpiresAtState || directTrial.expiresAt;
-  const effectiveTrialActive =
-    effectivePlan === "free" && (trialActiveState || directTrial.isActive);
-  const effectiveCanStartTrial =
-    effectivePlan === "free" && !effectiveTrialUsed && !effectiveTrialActive;
-  const effectiveVideoPro =
-    videoPro ||
-    effectiveTrialActive ||
-    effectivePlan === "plus" ||
-    effectivePlan === "pro";
-  const effectiveCanWebsite =
-    canWebsitePlan || effectiveTrialActive || effectivePlan === "pro";
   const [stripeConfigured, setStripeConfigured] = useState(false);
   const [paymentUrl, setPaymentUrl] = useState("");
   const [supportEmail, setSupportEmail] = useState("");
   const [upgradeModalOpen, setUpgradeModalOpen] = useState(false);
-  const [checkoutPlanLoading, setCheckoutPlanLoading] = useState<"plus" | "pro" | null>(null);
+  const [checkoutPackLoading, setCheckoutPackLoading] = useState<"1000" | "2000" | null>(null);
   const [checkoutError, setCheckoutError] = useState("");
   const [emailCopied, setEmailCopied] = useState(false);
   const [chatSearch, setChatSearch] = useState("");
@@ -1698,7 +1618,7 @@ export default function Home() {
     };
   }, [user, supabase]);
 
-  // Load subscription status (Plus $5 / Pro $10 / 3-Day Trial) and verify Stripe redirect if present.
+  // Load token packs & verify Stripe checkout return if present.
   useEffect(() => {
     if (!user) return;
     let active = true;
@@ -1711,7 +1631,7 @@ export default function Home() {
       const params = new URLSearchParams(window.location.search);
       const checkoutSession = params.get("checkout_session");
       if (checkoutSession) {
-        await fetch("/api/billing", {
+        const verifyRes = await fetch("/api/billing", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -1722,6 +1642,19 @@ export default function Home() {
             sessionId: checkoutSession,
           }),
         }).catch(() => null);
+        if (verifyRes?.ok && active) {
+          const vData = (await verifyRes.json().catch(() => null)) as {
+            tokensAdded?: number;
+            tokens?: number;
+          } | null;
+          if (typeof vData?.tokens === "number") {
+            setMusicTokens(vData.tokens);
+          }
+          if (vData?.tokensAdded) {
+            setTokenNotice(`+${vData.tokensAdded} tokens added!`);
+            setTimeout(() => setTokenNotice(""), 3500);
+          }
+        }
         window.history.replaceState({}, "", window.location.pathname);
       }
 
@@ -1739,26 +1672,11 @@ export default function Home() {
       }
       if (!res.ok || !active) return;
       const info = (await res.json()) as {
-        plan?: "free" | "plus" | "pro";
-        canVideo?: boolean;
-        canWebsite?: boolean;
-        isVideoPro?: boolean;
-        isTrialActive?: boolean;
-        trialUsed?: boolean;
-        trialExpiresAt?: string | null;
         stripeConfigured?: boolean;
         paymentUrl?: string;
         supportEmail?: string;
       };
       if (!active) return;
-      if (info.plan === "pro" || info.plan === "plus" || info.plan === "free") {
-        setAstrionPlan(info.plan);
-      }
-      setVideoPro(Boolean(info.canVideo ?? info.isVideoPro));
-      setCanWebsitePlan(Boolean(info.canWebsite ?? (info.plan === "pro" || info.isTrialActive)));
-      setTrialActiveState(Boolean(info.isTrialActive));
-      setTrialUsedState(Boolean(info.trialUsed));
-      setTrialExpiresAtState(info.trialExpiresAt ?? null);
       setStripeConfigured(Boolean(info.stripeConfigured));
       setPaymentUrl(info.paymentUrl || "");
       setSupportEmail(info.supportEmail || "");
@@ -2079,10 +1997,11 @@ export default function Home() {
       if (!res.ok) {
         throw new Error(data.error || "Could not claim daily tokens.");
       }
-      setMusicTokens(Number(data.tokens ?? 150));
+      setMusicTokens(Number(data.tokens ?? 200));
       setCanClaimDaily(false);
       setStudioError("");
-      setTokenNotice("+150 tokens claimed!");
+      setWebsiteError("");
+      setTokenNotice("+200 tokens claimed!");
       setTimeout(() => setTokenNotice(""), 2500);
     } catch (err: unknown) {
       setTokenNotice(
@@ -2113,7 +2032,7 @@ export default function Home() {
         body: JSON.stringify({
           action: "gift",
           targetEmail: recipient,
-          amount: giftGrantInfinite ? 0 : Math.max(1, Math.round(giftAmount || 150)),
+          amount: giftGrantInfinite ? 0 : Math.max(1, Math.round(giftAmount || 200)),
           ...(giftGrantInfinite ? { infinite: true } : {}),
         }),
       });
@@ -2165,8 +2084,8 @@ export default function Home() {
     if (mode === "song" && !isInfiniteTokens && musicTokens < 50) {
       setStudioError(
         canClaimDaily
-          ? "You need 50 tokens per song — click '🎁 Claim 150 Daily' at the top first!"
-          : `You need 50 tokens per song (current balance: ${musicTokens}). Come back tomorrow to claim 150 more daily tokens.`
+          ? "You need 50 tokens per song — click '🎁 Claim 200 Daily' at the top first!"
+          : `You need 50 tokens per song (current balance: ${musicTokens}). Claim 200 daily tokens tomorrow or buy tokens ($5 / $10).`
       );
       return;
     }
@@ -2347,9 +2266,16 @@ export default function Home() {
     chatId?: string | null;
   }): Promise<boolean> {
     if (!user || websiteLoading) return false;
-    if (!effectiveCanWebsite) {
-      setCheckoutError("");
-      setUpgradeModalOpen(true);
+    if (!isInfiniteTokens && musicTokens < 50) {
+      setWebsiteError(
+        canClaimDaily
+          ? "You need 50 tokens per website — click '🎁 Claim 200 Now' or buy tokens!"
+          : `You need 50 tokens per website (balance: ${musicTokens}). Buy 1,000 tokens for $5 or 2,000 tokens for $10.`
+      );
+      if (!canClaimDaily) {
+        setCheckoutError("");
+        setUpgradeModalOpen(true);
+      }
       return false;
     }
     setWebsiteLoading(true);
@@ -2372,11 +2298,23 @@ export default function Home() {
 
       const result = (await response.json()) as {
         error?: string;
+        code?: string;
         chatId?: string;
         websitePack?: WebsitePack;
+        tokensRemaining?: number;
       };
+      if (response.status === 402 || result.code === "INSUFFICIENT_TOKENS") {
+        setWebsiteError(result.error || "Not enough tokens (50 required).");
+        setCheckoutError("");
+        setUpgradeModalOpen(true);
+        return false;
+      }
       if (!response.ok || !result.websitePack) {
         throw new Error(result.error || "Could not build website.");
+      }
+
+      if (typeof result.tokensRemaining === "number") {
+        setMusicTokens(result.tokensRemaining);
       }
 
       const savedId = String(result.chatId || "");
@@ -2414,7 +2352,7 @@ export default function Home() {
     const imgToSend = imageOverride !== undefined ? imageOverride : attachedImage;
     if ((!prompt && !imgToSend) || loading || !user) return;
 
-    if (!effectiveCanWebsite) {
+    if (!isInfiniteTokens && musicTokens < 50) {
       setPlusMenuOpen(false);
       setCheckoutError("");
       setUpgradeModalOpen(true);
@@ -2455,12 +2393,22 @@ export default function Home() {
 
       const result = (await response.json()) as {
         error?: string;
+        code?: string;
         chatId?: string;
         websitePack?: WebsitePack;
         summary?: string;
+        tokensRemaining?: number;
       };
+      if (response.status === 402 || result.code === "INSUFFICIENT_TOKENS") {
+        setUpgradeModalOpen(true);
+        setMessages((previous) => previous.slice(0, -1));
+        return;
+      }
       if (!response.ok || !result.websitePack) {
         throw new Error(result.error || "Could not build website.");
+      }
+      if (typeof result.tokensRemaining === "number") {
+        setMusicTokens(result.tokensRemaining);
       }
 
       const savedId = String(result.chatId || "");
@@ -2505,52 +2453,19 @@ export default function Home() {
     }
   }
 
-  // Start 3-day free trial for free users.
-  async function startFreeTrial() {
-    if (trialLoading || !user) return;
-    setTrialLoading(true);
+  // Start Stripe one-time checkout for Token Packs ($5 = 1000 tokens, $10 = 2000 tokens).
+  async function startTokenCheckout(pack: "1000" | "2000") {
+    setCheckoutPackLoading(pack);
     setCheckoutError("");
     try {
       const res = await fetchWithFreshAuth("/api/billing", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "start_trial" }),
-      });
-      const data = (await res.json()) as {
-        error?: string;
-        trialExpiresAt?: string;
-      };
-      if (!res.ok) {
-        throw new Error(data.error || "Could not activate 3-day free trial.");
-      }
-      setTrialActiveState(true);
-      setTrialUsedState(true);
-      setTrialExpiresAtState(data.trialExpiresAt || null);
-      setVideoPro(true);
-      setCanWebsitePlan(true);
-      setUpgradeModalOpen(false);
-    } catch (err: unknown) {
-      setCheckoutError(
-        err instanceof Error ? err.message : "Could not activate 3-day free trial."
-      );
-    } finally {
-      setTrialLoading(false);
-    }
-  }
-
-  // Start Stripe checkout for ASTRION Plus ($5/mo) or ASTRION Pro ($10/mo).
-  async function startPlanCheckout(plan: "plus" | "pro") {
-    setCheckoutPlanLoading(plan);
-    setCheckoutError("");
-    try {
-      const res = await fetchWithFreshAuth("/api/billing", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "checkout", plan }),
+        body: JSON.stringify({ action: "checkout", pack }),
       });
       const data = (await res.json()) as { url?: string; error?: string };
       if (!res.ok || !data.url) {
-        throw new Error(data.error || "Could not start checkout.");
+        throw new Error(data.error || "Could not start token checkout.");
       }
       if (!isSafeCheckoutUrl(data.url)) {
         throw new Error("Blocked untrusted checkout redirect URL.");
@@ -2558,10 +2473,10 @@ export default function Home() {
       window.location.assign(data.url);
     } catch (err: unknown) {
       setCheckoutError(
-        err instanceof Error ? err.message : "Could not start checkout."
+        err instanceof Error ? err.message : "Could not start token checkout."
       );
     } finally {
-      setCheckoutPlanLoading(null);
+      setCheckoutPackLoading(null);
     }
   }
 
@@ -2588,7 +2503,7 @@ export default function Home() {
     );
     if ((!prompt && !imgToSend) || loading || !user) return;
 
-    if (!effectiveVideoPro) {
+    if (!isInfiniteTokens && musicTokens < 20) {
       setPlusMenuOpen(false);
       setCheckoutError("");
       setUpgradeModalOpen(true);
@@ -2636,14 +2551,16 @@ export default function Home() {
       });
 
       const prepData = await prepRes.json();
-      if (prepRes.status === 402 || prepData.code === "VIDEO_PRO_REQUIRED") {
-        setVideoPro(false);
+      if (prepRes.status === 402 || prepData.code === "INSUFFICIENT_TOKENS") {
         setUpgradeModalOpen(true);
         setMessages((previous) => previous.slice(0, -1));
         return;
       }
       if (!prepRes.ok) {
         throw new Error(prepData.error || "Video preparation failed.");
+      }
+      if (typeof prepData.tokensRemaining === "number") {
+        setMusicTokens(prepData.tokensRemaining);
       }
 
       const savedId = prepData.chatId as string;
@@ -3708,7 +3625,7 @@ export default function Home() {
                 role="menuitem"
                 onClick={() => {
                   setPlusMenuOpen(false);
-                  if (!effectiveVideoPro) {
+                  if (!isInfiniteTokens && musicTokens < 20) {
                     setCheckoutError("");
                     setUpgradeModalOpen(true);
                     return;
@@ -3719,13 +3636,7 @@ export default function Home() {
               >
                 <span className="plus-item-icon">🎬</span>
                 <span>Create AI video · 1–20s</span>
-                <span className={`plus-price-pill ${effectiveVideoPro ? "pro" : ""}`}>
-                  {effectivePlan !== "free"
-                    ? "PLUS"
-                    : effectiveTrialActive
-                      ? "TRIAL"
-                      : "$5/mo"}
-                </span>
+                <span className="plus-price-pill pro">20 🪙</span>
               </button>
               <button
                 type="button"
@@ -3789,24 +3700,13 @@ export default function Home() {
                 role="menuitem"
                 onClick={() => {
                   setPlusMenuOpen(false);
-                  if (!effectiveCanWebsite) {
-                    setCheckoutError("");
-                    setUpgradeModalOpen(true);
-                    return;
-                  }
                   setWebsiteError("");
                   setActiveView("website");
                 }}
               >
                 <span className="plus-item-icon">🌐</span>
                 <span>Create website &amp; AI tool</span>
-                <span className={`plus-price-pill ${effectiveCanWebsite ? "pro" : ""}`}>
-                  {effectivePlan === "pro"
-                    ? "PRO"
-                    : effectiveTrialActive
-                      ? "TRIAL"
-                      : "PRO · $10"}
-                </span>
+                <span className="plus-price-pill pro">50 🪙</span>
               </button>
             </div>
           )}
@@ -3897,7 +3797,7 @@ export default function Home() {
 
               <label className="suno-field-label">Quick Gift Amount</label>
               <div className="suno-genre-chips">
-                {([50, 150, 500, 1000, 5000] as const).map((amt) => (
+                {([50, 200, 1000, 2000, 5000] as const).map((amt) => (
                   <button
                     key={amt}
                     type="button"
@@ -3964,97 +3864,67 @@ export default function Home() {
         >
           <div className="pro-modal-card plans-modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="pro-modal-header">
-              <span className="mcq-tag">ASTRION PLANS</span>
+              <span className="mcq-tag">ASTRION TOKENS</span>
               <button
                 type="button"
                 className="pro-modal-close"
                 onClick={() => setUpgradeModalOpen(false)}
-                aria-label="Close upgrade modal"
+                aria-label="Close buy tokens modal"
               >
                 ×
               </button>
             </div>
 
-            <h2>Choose Your ASTRION Plan</h2>
+            <h2>Buy ASTRION Tokens</h2>
             <p className="plans-modal-sub">
-              Unlock AI Video Making, Music Tokens, and the Multi-Language Website &amp; AI Tool Studio.
+              No subscriptions! Claim <strong>200 free tokens daily</strong> or buy token packs anytime.
+              Balance: 🪙 <strong>{isInfiniteTokens ? "∞ Unlimited" : `${musicTokens} tokens`}</strong>
             </p>
 
-            {effectivePlan === "free" && (
+            {!isInfiniteTokens && canClaimDaily && (
               <div className="trial-banner-box">
-                {effectiveCanStartTrial ? (
-                  <>
-                    <div>
-                      <strong>🎁 3-Day Free Trial Available</strong>
-                      <p>
-                        Try AI Video Making + Website &amp; AI Tool Studio free for 3 days — or upgrade to Plus / Pro below.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      className="token-claim-btn"
-                      disabled={trialLoading}
-                      onClick={() => void startFreeTrial()}
-                    >
-                      {trialLoading ? "Activating..." : "Start 3-Day Free Trial"}
-                    </button>
-                  </>
-                ) : effectiveTrialActive ? (
-                  <div>
-                    <strong>
-                      🎁 3-Day Free Trial Active ({formatTrialCountdown(effectiveTrialExpiresAt)})
-                    </strong>
-                    <p>
-                      You currently have full trial access. Upgrade to Plus or Pro anytime to keep going after your trial!
-                    </p>
-                  </div>
-                ) : (
-                  <div>
-                    <strong>Your 3-day free trial has ended</strong>
-                    <p>
-                      Buy ASTRION Plus ($5/mo) or ASTRION Pro ($10/mo) below to unlock Video &amp; Website creation.
-                    </p>
-                  </div>
-                )}
+                <div>
+                  <strong>🎁 Free 200 Daily Tokens Ready</strong>
+                  <p>
+                    Create Websites (50 🪙), AI Videos (20 🪙), and AI Songs (50 🪙) free every day.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="token-claim-btn"
+                  disabled={claimingTokens}
+                  onClick={() => void claimDailyTokens()}
+                >
+                  {claimingTokens ? "Claiming..." : "Claim 200 Tokens"}
+                </button>
               </div>
             )}
 
             <div className="plans-grid">
-              <div className={`plan-tier-card ${effectivePlan === "plus" ? "current" : ""}`}>
+              <div className="plan-tier-card">
                 <div className="plan-tier-head">
-                  <span className="mcq-tag">ASTRION PLUS</span>
-                  {effectivePlan === "plus" && (
-                    <span className="plan-active-badge">Active</span>
-                  )}
+                  <span className="mcq-tag">STARTER PACK</span>
                 </div>
                 <div className="pro-price-row">
                   <strong>$5</strong>
-                  <span>/ month</span>
+                  <span>· 1,000 Tokens</span>
                 </div>
                 <ul className="pro-feature-list">
-                  <li>AI MP4 Video Generation (1s to 20s)</li>
-                  <li>Ratios: 9:16 Reels, 16:9 YouTube, 1:1</li>
-                  <li>Image-to-Video &amp; Google Flow Packs</li>
-                  <li><strong>500 Music Tokens</strong> included (10 AI Songs)</li>
+                  <li><strong>1,000 ASTRION Tokens</strong> (one-time)</li>
+                  <li>50 AI Videos (20 tokens / video)</li>
+                  <li>20 Websites &amp; AI Tools (50 tokens / build)</li>
+                  <li>20 AI Songs (50 tokens / song)</li>
                 </ul>
-                {effectivePlan === "plus" ? (
-                  <button type="button" className="admin-mini-btn" disabled>
-                    Current Plan (Plus)
-                  </button>
-                ) : effectivePlan === "pro" ? (
-                  <button type="button" className="admin-mini-btn" disabled>
-                    Included in Pro
-                  </button>
-                ) : stripeConfigured ? (
+                {stripeConfigured ? (
                   <button
                     type="button"
                     className="primary-button"
-                    disabled={checkoutPlanLoading !== null}
-                    onClick={() => void startPlanCheckout("plus")}
+                    disabled={checkoutPackLoading !== null}
+                    onClick={() => void startTokenCheckout("1000")}
                   >
-                    {checkoutPlanLoading === "plus"
+                    {checkoutPackLoading === "1000"
                       ? "Opening Checkout..."
-                      : "Get ASTRION Plus — $5/mo"}
+                      : "Buy 1,000 Tokens — $5"}
                   </button>
                 ) : paymentUrl && isSafeCheckoutUrl(paymentUrl) ? (
                   <a
@@ -4063,42 +3933,36 @@ export default function Home() {
                     rel="noopener noreferrer"
                     className="primary-button pro-link-btn"
                   >
-                    Pay $5/mo for Plus ↗
+                    Pay $5 for 1,000 Tokens ↗
                   </a>
                 ) : null}
               </div>
 
-              <div className={`plan-tier-card featured ${effectivePlan === "pro" ? "current" : ""}`}>
+              <div className="plan-tier-card featured">
                 <div className="plan-tier-head">
-                  <span className="mcq-tag">ASTRION PRO</span>
-                  <span className="plan-active-badge">
-                    {effectivePlan === "pro" ? "Active" : "BEST VALUE"}
-                  </span>
+                  <span className="mcq-tag">PRO PACK</span>
+                  <span className="plan-active-badge">BEST VALUE</span>
                 </div>
                 <div className="pro-price-row">
                   <strong>$10</strong>
-                  <span>/ month</span>
+                  <span>· 2,000 Tokens</span>
                 </div>
                 <ul className="pro-feature-list">
-                  <li><strong>Create Websites &amp; AI Tools Studio</strong> (HTML, CSS, JS, PHP, Python, React, Node.js + .ZIP)</li>
-                  <li><strong>AI Video Making Studio</strong> (1s–20s, All Ratios + Voice)</li>
-                  <li><strong>1,000 Music Tokens</strong> included (20 AI Songs)</li>
-                  <li>Priority Live Preview, Edit &amp; Full Exports</li>
+                  <li><strong>2,000 ASTRION Tokens</strong> (one-time)</li>
+                  <li>100 AI Videos (20 tokens / video)</li>
+                  <li>40 Websites &amp; AI Tools (50 tokens / build)</li>
+                  <li>40 AI Songs (50 tokens / song)</li>
                 </ul>
-                {effectivePlan === "pro" ? (
-                  <button type="button" className="admin-mini-btn" disabled>
-                    Current Plan (Pro)
-                  </button>
-                ) : stripeConfigured ? (
+                {stripeConfigured ? (
                   <button
                     type="button"
                     className="primary-button"
-                    disabled={checkoutPlanLoading !== null}
-                    onClick={() => void startPlanCheckout("pro")}
+                    disabled={checkoutPackLoading !== null}
+                    onClick={() => void startTokenCheckout("2000")}
                   >
-                    {checkoutPlanLoading === "pro"
+                    {checkoutPackLoading === "2000"
                       ? "Opening Checkout..."
-                      : "Upgrade to ASTRION Pro — $10/mo"}
+                      : "Buy 2,000 Tokens — $10"}
                   </button>
                 ) : paymentUrl && isSafeCheckoutUrl(paymentUrl) ? (
                   <a
@@ -4107,7 +3971,7 @@ export default function Home() {
                     rel="noopener noreferrer"
                     className="primary-button pro-link-btn"
                   >
-                    Pay $10/mo for Pro ↗
+                    Pay $10 for 2,000 Tokens ↗
                   </a>
                 ) : null}
               </div>
@@ -4123,8 +3987,8 @@ export default function Home() {
                   <strong>Account:</strong> {user.email}
                 </p>
                 <p className="pro-activation-hint">
-                  Send your <strong>Plus ($5/mo)</strong> or <strong>Pro ($10/mo)</strong> payment &amp; account email
-                  {supportEmail ? ` to ${supportEmail}` : " to Admin"} for instant activation.
+                  Send your <strong>$5 (1,000 tokens)</strong> or <strong>$10 (2,000 tokens)</strong> payment &amp; account email
+                  {supportEmail ? ` to ${supportEmail}` : " to Admin"} for instant token credit.
                 </p>
                 <button
                   type="button"
@@ -4268,23 +4132,15 @@ export default function Home() {
             <div>{user.email}</div>
             <button
               type="button"
-              className={`plan-status-btn ${effectivePlan !== "free" || effectiveTrialActive ? "pro" : ""}`}
+              className="plan-status-btn pro"
               onClick={() => {
-                if (effectivePlan !== "pro") {
-                  setCheckoutError("");
-                  setUpgradeModalOpen(true);
-                }
+                setCheckoutError("");
+                setUpgradeModalOpen(true);
               }}
             >
-              {effectivePlan === "pro"
-                ? "👑 ASTRION Pro"
-                : effectivePlan === "plus"
-                  ? "⚡ ASTRION Plus · Get Pro"
-                  : effectiveTrialActive
-                    ? `🎁 Free Trial · ${formatTrialCountdown(effectiveTrialExpiresAt)}`
-                    : effectiveCanStartTrial
-                      ? "🎁 3-Day Free Trial / Plus · Pro"
-                      : "✨ Upgrade Plus / Pro"}
+              {isInfiniteTokens
+                ? "🪙 ∞ Unlimited Tokens"
+                : `🪙 ${musicTokens} · Buy Tokens ($5 / $10)`}
             </button>
           </div>
           <button type="button" onClick={logout} className="logout-button">
@@ -4331,11 +4187,23 @@ export default function Home() {
                 title={
                   isInfiniteTokens
                     ? "Unlimited tokens (Owner / VIP)"
-                    : "50 tokens per AI song"
+                    : "Video: 20 🪙 · Website: 50 🪙 · Song: 50 🪙"
                 }
               >
                 🪙 {isInfiniteTokens ? "∞ Unlimited" : musicTokens}
               </span>
+              {!isInfiniteTokens && (
+                <button
+                  type="button"
+                  className="token-claim-btn"
+                  onClick={() => {
+                    setCheckoutError("");
+                    setUpgradeModalOpen(true);
+                  }}
+                >
+                  🪙 Buy Tokens
+                </button>
+              )}
               {canGiftTokens && (
                 <button
                   type="button"
@@ -4357,12 +4225,12 @@ export default function Home() {
                     disabled={claimingTokens}
                     onClick={() => void claimDailyTokens()}
                   >
-                    {claimingTokens ? "Claiming..." : "🎁 Claim 150 Daily"}
+                    {claimingTokens ? "Claiming..." : "🎁 Claim 200 Daily"}
                   </button>
                 ) : (
                   <span
                     className="token-claimed-pill"
-                    title="Daily 150 tokens claimed today"
+                    title="Daily 200 tokens claimed today"
                   >
                     ✓ Claimed Today
                   </span>
@@ -4410,6 +4278,15 @@ export default function Home() {
             savedWebsites={studioWebsites}
             loading={websiteLoading}
             error={websiteError}
+            tokenBalance={musicTokens}
+            isInfiniteTokens={isInfiniteTokens}
+            canClaimDaily={canClaimDaily}
+            claimingTokens={claimingTokens}
+            onClaimDaily={() => void claimDailyTokens()}
+            onOpenBuyTokens={() => {
+              setCheckoutError("");
+              setUpgradeModalOpen(true);
+            }}
             onBackToChat={() => setActiveView("chat")}
             onResetBuilder={() => {
               setActiveWebsitePack(null);
@@ -4576,7 +4453,7 @@ export default function Home() {
                         disabled={claimingTokens}
                         onClick={() => void claimDailyTokens()}
                       >
-                        🎁 Claim 150 Now
+                        🎁 Claim 200 Now
                       </button>
                     )}
                   </div>
@@ -4612,7 +4489,7 @@ export default function Home() {
                 {studioTracks.length === 0 ? (
                   <div className="suno-empty-library">
                     <p>
-                      Claim your <strong>150 daily tokens</strong> at the top,
+                      Claim your <strong>200 daily tokens</strong> at the top,
                       then type a song idea or click <strong>✍ Make Lyrics</strong>{" "}
                       followed by <strong>🎵 Make This Song · 50 Tokens</strong>!
                     </p>

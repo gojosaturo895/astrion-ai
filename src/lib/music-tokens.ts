@@ -1,7 +1,28 @@
-export const DAILY_CLAIM_TOKENS = 150;
+export const DAILY_CLAIM_TOKENS = 200;
 export const SONG_TOKEN_COST = 50;
+export const WEBSITE_TOKEN_COST = 50;
+export const VIDEO_TOKEN_COST = 20;
 export const MAX_TOKEN_CAP = 1_000_000;
 export const MAX_GIFT_AMOUNT = 100_000;
+
+export const TOKEN_PACKS = {
+  "1000": {
+    id: "1000" as const,
+    tokens: 1000,
+    priceUsd: 5,
+    title: "1,000 ASTRION Tokens",
+    description: "50 AI Videos, or 20 Websites & AI Tools, or 20 AI Songs",
+  },
+  "2000": {
+    id: "2000" as const,
+    tokens: 2000,
+    priceUsd: 10,
+    title: "2,000 ASTRION Tokens",
+    description: "100 AI Videos, or 40 Websites & AI Tools, or 40 AI Songs",
+  },
+};
+
+export type TokenPackId = keyof typeof TOKEN_PACKS;
 
 export function isAdminEmail(email?: string | null): boolean {
   if (!email) return false;
@@ -55,6 +76,8 @@ export function readTokenStateFromMeta(
     canGift: isOwnerAdmin,
     dailyAmount: DAILY_CLAIM_TOKENS,
     songCost: SONG_TOKEN_COST,
+    websiteCost: WEBSITE_TOKEN_COST,
+    videoCost: VIDEO_TOKEN_COST,
     canClaim,
     lastClaimAt,
     nextClaimAt: canClaim ? null : getNextUtcMidnightIso(),

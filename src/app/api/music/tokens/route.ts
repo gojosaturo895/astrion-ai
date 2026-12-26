@@ -15,6 +15,8 @@ import {
   MAX_TOKEN_CAP,
   readTokenStateFromMeta,
   SONG_TOKEN_COST,
+  VIDEO_TOKEN_COST,
+  WEBSITE_TOKEN_COST,
 } from "@/lib/music-tokens";
 
 function errorResponse(message: string, status: number) {
@@ -220,7 +222,7 @@ export async function POST(request: NextRequest) {
     if (!current.canClaim) {
       return NextResponse.json(
         {
-          error: "Daily 150 tokens already claimed today. Come back tomorrow!",
+          error: `Daily ${DAILY_CLAIM_TOKENS} tokens already claimed today. Come back tomorrow!`,
           ...current,
         },
         { status: 400 }
@@ -257,6 +259,8 @@ export async function POST(request: NextRequest) {
       canGift: current.canGift,
       dailyAmount: DAILY_CLAIM_TOKENS,
       songCost: SONG_TOKEN_COST,
+      websiteCost: WEBSITE_TOKEN_COST,
+      videoCost: VIDEO_TOKEN_COST,
       canClaim: false,
       lastClaimAt: nowIso,
       nextClaimAt: getNextUtcMidnightIso(),

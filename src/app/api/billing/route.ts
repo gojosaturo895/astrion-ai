@@ -1,15 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import {
-  FREE_TRIAL_DAYS,
-  FREE_TRIAL_MS,
-  getUserPlanStatus,
-  PLUS_MONTHLY_PRICE_USD,
-  PLUS_MUSIC_TOKENS,
-  PRO_MONTHLY_PRICE_USD,
-  PRO_MUSIC_TOKENS,
-} from "@/lib/billing";
-import { MAX_TOKEN_CAP, readTokenStateFromMeta } from "@/lib/music-tokens";
+  DAILY_CLAIM_TOKENS,
+  MAX_TOKEN_CAP,
+  readTokenStateFromMeta,
+  SONG_TOKEN_COST,
+  TOKEN_PACKS,
+  type TokenPackId,
+  VIDEO_TOKEN_COST,
+  WEBSITE_TOKEN_COST,
+} from "@/lib/music-tokens";
 import {
   checkMemoryRateLimit,
   getTrustedAppOrigin,
@@ -75,31 +75,26 @@ export async function GET(request: NextRequest) {
       return errorResponse("Too many billing requests. Please wait.", 429);
     }
 
-    const status = getUserPlanStatus(user);
+    const tokenState = readTokenStateFromMeta(
+      user.app_metadata as Record<string, unknown> | undefined,
+      user.email
+    );
+
     return NextResponse.json({
-      plan: status.plan,
-      canVideo: status.canVideo,
-      canWebsite: status.canWebsite,
-      isVideoPro: status.canVideo,
-      isAdmin: status.isAdmin,
-      expiresAt: status.expiresAt,
-      isTrialActive: status.isTrialActive,
-      trialUsed: status.trialUsed,
-      trialExpiresAt: status.trialExpiresAt,
-      canStartTrial: status.canStartTrial,
-      trialDays: FREE_TRIAL_DAYS,
-      priceMonthly: PLUS_MONTHLY_PRICE_USD,
-      plusPriceMonthly: PLUS_MONTHLY_PRICE_USD,
-      proPriceMonthly: PRO_MONTHLY_PRICE_USD,
-      plusTokens: PLUS_MUSIC_TOKENS,
-      proTokens: PRO_MUSIC_TOKENS,
+      tokens: tokenState.tokens,
+      isInfinite: tokenState.isInfinite,
+      dailyAmount: DAILY_CLAIM_TOKENS,
+      videoCost: VIDEO_TOKEN_COST,
+      websiteCost: WEBSITE_TOKEN_COST,
+      songCost: SONG_TOKEN_COST,
+      packs: [TOKEN_PACKS["1000"], TOKEN_PACKS["2000"]],
       stripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY),
       paymentUrl: process.env.NEXT_PUBLIC_VIDEO_PAYMENT_URL || "",
       supportEmail: process.env.SUPPORT_EMAIL?.trim() || "",
     });
   } catch (err) {
     console.error("Billing status error:", err);
-    return errorResponse("Could not load subscription status.", 500);
+    return errorResponse("Could not load token packs.", 500);
   }
 }
 
@@ -115,120 +110,44 @@ export async function POST(request: NextRequest) {
 
     const body = await readJsonBodySafe(request, 16 * 1024);
     const action = String(body.action || "checkout");
-
-    if (action === "start_trial") {
-      const status = getUserPlanStatus(user);
-      if (status.plan !== "free") {
-        return errorResponse("You already have an active paid plan.", 400);
-      }
-      if (status.trialUsed) {
-        return errorResponse(
-          "Your 3-day free trial has already been used. Please upgrade to Plus or Pro.",
-          400
-        );
-      }
-
-      const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-      const serviceKey =
-        process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
-      if (!url || !serviceKey) {
-        return errorResponse("Server billing configuration is missing.", 500);
-      }
-
-      const supabaseAdmin = createClient(url, serviceKey, {
-        auth: { persistSession: false, autoRefreshToken: false },
-      });
-
-      const nowIso = new Date().toISOString();
-      const trialExpiresAt = new Date(Date.now() + FREE_TRIAL_MS).toISOString();
-      const existingMeta = (user.app_metadata || {}) as Record<string, unknown>;
-
-      const { error: updErr } = await supabaseAdmin.auth.admin.updateUserById(
-        user.id,
-        {
-          app_metadata: {
-            ...existingMeta,
-            trial_used: true,
-            trial_started_at: nowIso,
-            trial_expires_at: trialExpiresAt,
-          },
-        }
-      );
-
-      if (updErr) {
-        console.error("Failed to start 3-day free trial:", updErr);
-        return errorResponse("Could not start free trial.", 500);
-      }
-
-      return NextResponse.json({
-        success: true,
-        plan: "free",
-        isTrialActive: true,
-        trialUsed: true,
-        trialExpiresAt,
-        canStartTrial: false,
-        canVideo: true,
-        canWebsite: true,
-        isVideoPro: true,
-      });
-    }
-
-    const requestedPlan = String(body.plan || "plus").toLowerCase() === "pro" ? "pro" : "plus";
     const stripeKey = process.env.STRIPE_SECRET_KEY || "";
 
     if (action === "checkout") {
+      const rawPack = String(body.pack || "1000").trim();
+      const packId: TokenPackId = rawPack === "2000" ? "2000" : "1000";
+      const pack = TOKEN_PACKS[packId];
+
       if (!stripeKey) {
         return errorResponse(
-          `Online card checkout is not configured yet (add STRIPE_SECRET_KEY or contact admin to activate ASTRION ${requestedPlan === "pro" ? "Pro" : "Plus"}).`,
+          `Online card checkout is not configured yet (add STRIPE_SECRET_KEY or contact admin to buy ${pack.title} for $${pack.priceUsd}).`,
           503
         );
       }
 
       const origin = getTrustedAppOrigin(request);
       const params = new URLSearchParams();
-      params.set("mode", "subscription");
+      params.set("mode", "payment");
       params.set(
         "success_url",
         `${origin}/?checkout_session={CHECKOUT_SESSION_ID}`
       );
-      params.set("cancel_url", `${origin}/?video_upgrade=canceled`);
+      params.set("cancel_url", `${origin}/?token_purchase=canceled`);
       if (user.email) params.set("customer_email", user.email);
       params.set("metadata[userId]", user.id);
+      params.set("metadata[pack]", pack.id);
+      params.set("metadata[tokenAmount]", String(pack.tokens));
+
+      params.set("line_items[0][price_data][currency]", "usd");
       params.set(
-        "metadata[plan]",
-        requestedPlan === "pro" ? "astrion_pro_monthly" : "astrion_plus_monthly"
+        "line_items[0][price_data][unit_amount]",
+        String(pack.priceUsd * 100)
       );
-
-      const priceId =
-        requestedPlan === "pro"
-          ? process.env.STRIPE_PRO_PRICE_ID || ""
-          : process.env.STRIPE_PLUS_PRICE_ID || process.env.STRIPE_VIDEO_PRICE_ID || "";
-
-      if (priceId) {
-        params.set("line_items[0][price]", priceId);
-        params.set("line_items[0][quantity]", "1");
-      } else {
-        const unitAmount =
-          requestedPlan === "pro"
-            ? PRO_MONTHLY_PRICE_USD * 100
-            : PLUS_MONTHLY_PRICE_USD * 100;
-        params.set("line_items[0][price_data][currency]", "usd");
-        params.set("line_items[0][price_data][unit_amount]", String(unitAmount));
-        params.set("line_items[0][price_data][recurring][interval]", "month");
-        params.set(
-          "line_items[0][price_data][product_data][name]",
-          requestedPlan === "pro"
-            ? "ASTRION AI Pro Plan"
-            : "ASTRION AI Plus Plan"
-        );
-        params.set(
-          "line_items[0][price_data][product_data][description]",
-          requestedPlan === "pro"
-            ? "Create Websites & AI Tools + AI Video Studio + 1000 Music Tokens ($10/month)"
-            : "AI Video Making Studio + 500 Music Tokens ($5/month)"
-        );
-        params.set("line_items[0][quantity]", "1");
-      }
+      params.set("line_items[0][price_data][product_data][name]", pack.title);
+      params.set(
+        "line_items[0][price_data][product_data][description]",
+        pack.description
+      );
+      params.set("line_items[0][quantity]", "1");
 
       const stripeRes = await fetch(
         "https://api.stripe.com/v1/checkout/sessions",
@@ -249,7 +168,7 @@ export async function POST(request: NextRequest) {
 
       if (!stripeRes.ok || !stripeData.url) {
         console.error("Stripe checkout session error:", stripeData.error?.message);
-        return errorResponse("Could not start checkout.", 502);
+        return errorResponse("Could not start token checkout.", 502);
       }
 
       return NextResponse.json({ url: stripeData.url });
@@ -264,26 +183,16 @@ export async function POST(request: NextRequest) {
       const existingMeta = (user.app_metadata || {}) as Record<string, unknown>;
       const redeemedSessions = Array.isArray(existingMeta.redeemed_stripe_sessions)
         ? existingMeta.redeemed_stripe_sessions.filter(
-            (id): id is string => typeof id === "string"
-          )
+          (id): id is string => typeof id === "string"
+        )
         : [];
 
       if (redeemedSessions.includes(sessionId)) {
-        const currentPlan = getUserPlanStatus(user);
         const tokenState = readTokenStateFromMeta(existingMeta, user.email);
         return NextResponse.json({
           success: true,
           alreadyVerified: true,
-          plan: currentPlan.plan,
-          canVideo: currentPlan.canVideo,
-          canWebsite: currentPlan.canWebsite,
-          isVideoPro: currentPlan.canVideo,
-          expiresAt: currentPlan.expiresAt,
-          isTrialActive: currentPlan.isTrialActive,
-          trialUsed: currentPlan.trialUsed,
-          trialExpiresAt: currentPlan.trialExpiresAt,
-          canStartTrial: currentPlan.canStartTrial,
-          musicTokens: tokenState.tokens,
+          tokens: tokenState.tokens,
         });
       }
 
@@ -300,15 +209,13 @@ export async function POST(request: NextRequest) {
         status?: string;
         mode?: string;
         payment_status?: string;
-        metadata?: { userId?: string; plan?: string };
+        metadata?: { userId?: string; pack?: string; tokenAmount?: string };
         customer?: string;
-        subscription?: string;
       };
 
       if (
         !stripeRes.ok ||
         session.status !== "complete" ||
-        session.mode !== "subscription" ||
         session.payment_status !== "paid" ||
         session.metadata?.userId !== user.id
       ) {
@@ -322,24 +229,23 @@ export async function POST(request: NextRequest) {
         return errorResponse("Admin database key is missing.", 500);
       }
 
-      const isProSession = session.metadata?.plan === "astrion_pro_monthly";
-      const targetPlan = isProSession ? "pro" : "plus";
-      const tokenBonus = isProSession ? PRO_MUSIC_TOKENS : PLUS_MUSIC_TOKENS;
+      const packId: TokenPackId =
+        session.metadata?.pack === "2000" ||
+        Number(session.metadata?.tokenAmount) === 2000
+          ? "2000"
+          : "1000";
+      const tokensToAdd = TOKEN_PACKS[packId].tokens;
 
       const curTokensRaw = Number(existingMeta.music_tokens ?? 0);
       const curTokens =
         Number.isFinite(curTokensRaw) && curTokensRaw >= 0
           ? Math.floor(curTokensRaw)
           : 0;
-      const nextTokens = Math.min(MAX_TOKEN_CAP, curTokens + tokenBonus);
+      const nextTokens = Math.min(MAX_TOKEN_CAP, curTokens + tokensToAdd);
 
       const supabaseAdmin = createClient(url, serviceKey, {
         auth: { persistSession: false, autoRefreshToken: false },
       });
-      const expiresAt = new Date(
-        Date.now() + 32 * 24 * 60 * 60 * 1000
-      ).toISOString();
-
       const nextRedeemed = [...redeemedSessions.slice(-19), sessionId];
 
       const { error: updErr } = await supabaseAdmin.auth.admin.updateUserById(
@@ -347,37 +253,22 @@ export async function POST(request: NextRequest) {
         {
           app_metadata: {
             ...existingMeta,
-            astrion_plan: targetPlan,
-            video_plan: "pro",
-            video_plan_expires_at: expiresAt,
             music_tokens: nextTokens,
             stripe_customer_id: session.customer || null,
-            stripe_subscription_id: session.subscription || null,
             redeemed_stripe_sessions: nextRedeemed,
           },
         }
       );
 
       if (updErr) {
-        console.error("Failed to activate subscription:", updErr);
-        return errorResponse("Could not activate subscription.", 500);
+        console.error("Failed to credit purchased tokens:", updErr);
+        return errorResponse("Could not credit tokens.", 500);
       }
 
       return NextResponse.json({
         success: true,
-        plan: targetPlan,
-        canVideo: true,
-        canWebsite: targetPlan === "pro",
-        isVideoPro: true,
-        expiresAt,
-        isTrialActive: false,
-        trialUsed: Boolean(existingMeta.trial_used),
-        trialExpiresAt:
-          typeof existingMeta.trial_expires_at === "string"
-            ? existingMeta.trial_expires_at
-            : null,
-        canStartTrial: false,
-        musicTokens: nextTokens,
+        tokensAdded: tokensToAdd,
+        tokens: nextTokens,
       });
     }
 
@@ -387,6 +278,6 @@ export async function POST(request: NextRequest) {
       return errorResponse(err.message, err.status);
     }
     console.error("Billing POST error:", err);
-    return errorResponse("Billing request failed.", 500);
+    return errorResponse("Token purchase request failed.", 500);
   }
 }

@@ -35,20 +35,22 @@ export default function TermsPage() {
         </section>
 
         <section>
-          <h2>2. Plans &amp; 3-Day Free Trial</h2>
+          <h2>2. Tokens &amp; Token Packs</h2>
           <ul>
             <li>
-              <strong>Free Plan:</strong> AI Chat, Image Create/Edit, Live MCQs,
-              daily Music Token claims, and a one-time 3-Day Free Trial for AI
-              Video &amp; Website Studio.
+              <strong>Free Daily Tokens:</strong> Claim 200 free tokens every
+              day. AI Chat, Image Create/Edit, and Live MCQs are included for
+              signed-in users.
             </li>
             <li>
-              <strong>ASTRION Plus ($5/month):</strong> AI Video Studio (1s–20s)
-              and 500 Music Tokens.
+              <strong>Token Usage:</strong> AI Video Creation uses 20 tokens per
+              video; Website &amp; AI Tool Studio uses 50 tokens per build or
+              edit; Music Studio uses 50 tokens per song.
             </li>
             <li>
-              <strong>ASTRION Pro ($10/month):</strong> Create Websites &amp; AI
-              Tools Studio, AI Video Studio, and 1,000 Music Tokens.
+              <strong>Token Packs:</strong> Purchase 1,000 Tokens for $5 or
+              2,000 Tokens for $10 (one-time token packs, no recurring
+              subscription).
             </li>
           </ul>
         </section>

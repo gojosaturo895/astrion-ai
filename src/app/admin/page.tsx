@@ -27,11 +27,6 @@ type AdminUser = {
   promptCount: number;
   recentRequests: number;
   lastRequestAt: string | null;
-  videoPro: boolean;
-  astrionPlan?: "free" | "plus" | "pro";
-  canWebsite?: boolean;
-  videoProAdmin?: boolean;
-  videoProExpiresAt: string | null;
   musicTokens?: number;
   infiniteTokens?: boolean;
 };
@@ -69,7 +64,7 @@ type AdminStats = {
   totalConversations: number;
   totalUserPrompts: number;
   totalMessages: number;
-  videoProUsers?: number;
+  infiniteTokenUsers?: number;
   openComplaints?: number;
 };
 
@@ -96,8 +91,7 @@ export default function AdminPage() {
   const [emailDeliveryConfigured, setEmailDeliveryConfigured] = useState<boolean>(true);
 
   const [tab, setTab] = useState<"users" | "chats" | "complaints">("users");
-  const [userFilter, setUserFilter] = useState<"all" | "pending" | "pro" | "free">("all");
-  const [proDurationDays, setProDurationDays] = useState<number>(30);
+  const [userFilter, setUserFilter] = useState<"all" | "pending" | "infinite" | "standard">("all");
   const [search, setSearch] = useState("");
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [expandedChatId, setExpandedChatId] = useState<string | null>(null);
@@ -231,8 +225,8 @@ export default function AdminPage() {
       if (userFilter === "pending" && u.confirmed && u.adminApproved && !u.isNew) {
         return false;
       }
-      if (userFilter === "pro" && !u.videoPro) return false;
-      if (userFilter === "free" && u.videoPro) return false;
+      if (userFilter === "infinite" && !u.infiniteTokens) return false;
+      if (userFilter === "standard" && u.infiniteTokens) return false;
       if (!query) return true;
       return (
         u.email.toLowerCase().includes(query) ||
@@ -388,31 +382,20 @@ export default function AdminPage() {
     }
   }
 
-  async function runUserAction(
-    target: AdminUser,
-    action: "approve" | "make_plus" | "make_pro" | "approve_and_pro" | "revoke_pro"
-  ) {
+  async function approveUser(target: AdminUser) {
     setTogglingUserId(target.id);
     setError("");
     setActionNotice("");
     try {
       const response = await fetchWithAdminAuth("/api/admin", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          userId: target.id,
-          action,
-          days: proDurationDays,
-          lifetime: proDurationDays === 0,
-        }),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: target.id, action: "approve" }),
       });
       const result = await response.json();
       if (!response.ok) {
-        throw new Error(result.error || "Could not update user.");
+        throw new Error(result.error || "Could not approve user.");
       }
-
       const nextUsers = users.map((u) =>
         u.id === target.id
           ? {
@@ -420,14 +403,6 @@ export default function AdminPage() {
               confirmed: Boolean(result.confirmed),
               adminApproved: Boolean(result.adminApproved),
               approvedAt: result.approvedAt || u.approvedAt || null,
-              videoPro: Boolean(result.videoPro),
-              astrionPlan: result.astrionPlan || u.astrionPlan,
-              canWebsite: Boolean(result.canWebsite),
-              videoProExpiresAt: result.expiresAt || null,
-              musicTokens:
-                result.musicTokens !== undefined
-                  ? Number(result.musicTokens)
-                  : u.musicTokens,
             }
           : u
       );
@@ -440,24 +415,12 @@ export default function AdminPage() {
               pendingUsers: nextUsers.filter(
                 (u) => !u.confirmed || !u.adminApproved
               ).length,
-              videoProUsers: nextUsers.filter((u) => u.videoPro).length,
             }
           : prev
       );
-
-      const actionLabel =
-        action === "approve"
-          ? `Approved ${target.email}`
-          : action === "make_plus"
-            ? `Activated ASTRION Plus (+500 🪙) for ${target.email}`
-            : action === "approve_and_pro"
-              ? `Approved & activated ASTRION Pro (+1000 🪙) for ${target.email}`
-              : action === "make_pro"
-                ? `Activated ASTRION Pro (+1000 🪙) for ${target.email}`
-                : `Revoked paid plan for ${target.email}`;
-      setActionNotice(actionLabel);
+      setActionNotice(`Approved ${target.email}`);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Could not update user.");
+      setError(err instanceof Error ? err.message : "Could not approve user.");
     } finally {
       setTogglingUserId(null);
     }
@@ -546,8 +509,8 @@ export default function AdminPage() {
             <strong>{needsApprovalUsers.length}</strong>
           </div>
           <div className="admin-stat-card">
-            <span>PAID PLANS ($5 / $10)</span>
-            <strong>{stats.videoProUsers ?? 0}</strong>
+            <span>UNLIMITED TOKENS</span>
+            <strong>{stats.infiniteTokenUsers ?? users.filter((u) => u.infiniteTokens).length}</strong>
           </div>
           <div className="admin-stat-card">
             <span>CONVERSATIONS</span>
@@ -621,8 +584,8 @@ export default function AdminPage() {
                 [
                   { id: "all", label: `All Users (${users.length})` },
                   { id: "pending", label: `🆕 New & Pending (${pendingUsers.length})` },
-                  { id: "pro", label: `⭐ Pro (${users.filter((u) => u.videoPro).length})` },
-                  { id: "free", label: `Free (${users.filter((u) => !u.videoPro).length})` },
+                  { id: "infinite", label: `∞ Unlimited (${users.filter((u) => u.infiniteTokens).length})` },
+                  { id: "standard", label: `🪙 Standard (${users.filter((u) => !u.infiniteTokens).length})` },
                 ] as const
               ).map((f) => (
                 <button
@@ -635,19 +598,6 @@ export default function AdminPage() {
                 </button>
               ))}
             </div>
-
-            <label className="admin-duration-select">
-              <span>Pro Duration:</span>
-              <select
-                value={proDurationDays}
-                onChange={(e) => setProDurationDays(Number(e.target.value))}
-              >
-                <option value={30}>30 Days</option>
-                <option value={90}>90 Days</option>
-                <option value={365}>1 Year</option>
-                <option value={0}>Lifetime</option>
-              </select>
-            </label>
           </div>
 
           <section className="admin-table-wrap">
@@ -656,7 +606,7 @@ export default function AdminPage() {
                 <tr>
                   <th>User / Email</th>
                   <th>Approval Status</th>
-                  <th>Plan</th>
+                  <th>Token Wallet</th>
                   <th>Chats / Prompts</th>
                   <th>Joined</th>
                   <th>Actions</th>
@@ -695,33 +645,16 @@ export default function AdminPage() {
                       </td>
                       <td>
                         <div className="admin-user-cell">
-                          <span className={`admin-badge ${u.videoPro ? "ok" : "pending"}`}>
-                            {u.videoProAdmin
-                              ? "Admin (Free Pro)"
-                              : u.astrionPlan === "pro" || u.canWebsite
-                                ? "👑 ASTRION Pro"
-                                : u.videoPro
-                                  ? "⚡ ASTRION Plus"
-                                  : "Free"}
+                          <span className={`admin-badge ${u.infiniteTokens ? "ok" : "pending"}`}>
+                            {u.infiniteTokens
+                              ? "🪙 ∞ Unlimited"
+                              : `🪙 ${u.musicTokens ?? 0} tokens`}
                           </span>
-                          {u.videoPro && !u.videoProAdmin && (
-                            <span className="admin-user-sub">
-                              {u.videoProExpiresAt
-                                ? `Expires: ${formatDate(u.videoProExpiresAt)}`
-                                : "Lifetime"}
-                            </span>
-                          )}
                         </div>
                       </td>
                       <td>
                         <div>
                           {u.conversationCount} chats · {u.promptCount} prompts
-                        </div>
-                        <div className="admin-user-sub">
-                          Music:{" "}
-                          {u.infiniteTokens
-                            ? "🪙 ∞ Infinite"
-                            : `🪙 ${u.musicTokens ?? 0} tokens`}
                         </div>
                       </td>
                       <td>{formatDate(u.createdAt)}</td>
@@ -732,95 +665,55 @@ export default function AdminPage() {
                               type="button"
                               className="admin-mini-btn approve"
                               disabled={busy}
-                              onClick={() => void runUserAction(u, "approve")}
+                              onClick={() => void approveUser(u)}
                             >
                               {busy ? "Updating..." : "✓ Approve"}
                             </button>
                           )}
-                          {needsApproval && !u.videoPro && !u.videoProAdmin && (
-                            <button
-                              type="button"
-                              className="admin-mini-btn pro"
-                              disabled={busy}
-                              onClick={() =>
-                                void runUserAction(u, "approve_and_pro")
-                              }
-                            >
-                              {busy ? "..." : "✓ Approve & Pro"}
-                            </button>
-                          )}
-                          {!u.videoProAdmin && (
-                            <>
-                              <button
-                                type="button"
-                                className={`admin-mini-btn ${
-                                  u.astrionPlan === "plus" ? "active" : "pro"
-                                }`}
-                                disabled={busy}
-                                onClick={() => void runUserAction(u, "make_plus")}
-                              >
-                                {busy ? "..." : "⚡ Plus ($5)"}
-                              </button>
-                              <button
-                                type="button"
-                                className={`admin-mini-btn ${
-                                  u.astrionPlan === "pro" || u.canWebsite
-                                    ? "active"
-                                    : "pro"
-                                }`}
-                                disabled={busy}
-                                onClick={() => void runUserAction(u, "make_pro")}
-                              >
-                                {busy ? "..." : "👑 Pro ($10)"}
-                              </button>
-                              {u.videoPro && (
-                                <button
-                                  type="button"
-                                  className="admin-mini-btn"
-                                  disabled={busy}
-                                  onClick={() => void runUserAction(u, "revoke_pro")}
-                                >
-                                  Revoke
-                                </button>
-                              )}
-                            </>
-                          )}
                           <button
                             type="button"
                             className="admin-mini-btn pro"
                             disabled={busy}
                             onClick={() =>
-                              void giftUserTokens(u, { amount: 150 })
+                              void giftUserTokens(u, { amount: 200 })
                             }
                           >
-                            +150 🪙
+                            +200 🪙
                           </button>
                           <button
                             type="button"
                             className="admin-mini-btn pro"
                             disabled={busy}
                             onClick={() =>
-                              void giftUserTokens(u, { amount: 500 })
+                              void giftUserTokens(u, { amount: 1000 })
                             }
                           >
-                            +500 🪙
+                            +1000 ($5) 🪙
                           </button>
-                          {!u.videoProAdmin && (
-                            <button
-                              type="button"
-                              className={`admin-mini-btn ${
-                                u.infiniteTokens ? "active" : ""
-                              }`}
-                              disabled={busy}
-                              onClick={() =>
-                                void giftUserTokens(u, {
-                                  infinite: !u.infiniteTokens,
-                                })
-                              }
-                            >
-                              {u.infiniteTokens ? "∞ ON" : "Set ∞"}
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            className="admin-mini-btn pro"
+                            disabled={busy}
+                            onClick={() =>
+                              void giftUserTokens(u, { amount: 2000 })
+                            }
+                          >
+                            +2000 ($10) 🪙
+                          </button>
+                          <button
+                            type="button"
+                            className={`admin-mini-btn ${
+                              u.infiniteTokens ? "active" : ""
+                            }`}
+                            disabled={busy}
+                            onClick={() =>
+                              void giftUserTokens(u, {
+                                infinite: !u.infiniteTokens,
+                              })
+                            }
+                          >
+                            {u.infiniteTokens ? "∞ ON" : "Set ∞"}
+                          </button>
                           <button
                             type="button"
                             className="admin-mini-btn"

@@ -21,6 +21,12 @@ interface WebsiteStudioProps {
   savedWebsites: SavedWebsiteItem[];
   loading: boolean;
   error: string;
+  tokenBalance: number;
+  isInfiniteTokens: boolean;
+  canClaimDaily: boolean;
+  claimingTokens: boolean;
+  onClaimDaily: () => void;
+  onOpenBuyTokens: () => void;
   onBackToChat: () => void;
   onResetBuilder: () => void;
   onLoadSaved: (item: SavedWebsiteItem) => void;
@@ -106,6 +112,12 @@ export default function WebsiteStudio({
   savedWebsites,
   loading,
   error,
+  tokenBalance,
+  isInfiniteTokens,
+  canClaimDaily,
+  claimingTokens,
+  onClaimDaily,
+  onOpenBuyTokens,
   onBackToChat,
   onResetBuilder,
   onLoadSaved,
@@ -175,7 +187,10 @@ export default function WebsiteStudio({
               <span className="mcq-tag">ASTRION WEBSITE &amp; AI TOOL STUDIO</span>
               <h2>Build Any Website or AI Tool</h2>
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              <div className="suno-cost-chip">
+                {isInfiniteTokens ? "∞ Unlimited" : `50 🪙 / Build (${tokenBalance} left)`}
+              </div>
               {activePack && (
                 <button
                   type="button"
@@ -303,7 +318,32 @@ export default function WebsiteStudio({
             ))}
           </div>
 
-          {error && <div className="suno-studio-error">{error}</div>}
+          {error && (
+            <div className="suno-studio-error">
+              <span>{error}</span>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {canClaimDaily && (
+                  <button
+                    type="button"
+                    className="token-claim-btn"
+                    disabled={claimingTokens}
+                    onClick={onClaimDaily}
+                  >
+                    🎁 Claim 200 Now
+                  </button>
+                )}
+                {!isInfiniteTokens && (
+                  <button
+                    type="button"
+                    className="token-claim-btn"
+                    onClick={onOpenBuyTokens}
+                  >
+                    🪙 Buy Tokens
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           <button
             type="button"
@@ -315,9 +355,13 @@ export default function WebsiteStudio({
               ? isEditing
                 ? "⏳ Updating Project..."
                 : "⏳ Writing Code & Building Preview..."
-              : isEditing
-                ? "🛠 Update Project"
-                : "🌐 Build Website / AI Tool"}
+              : isInfiniteTokens
+                ? isEditing
+                  ? "🛠 Update Project · ∞ Unlimited"
+                  : "🌐 Build Website / AI Tool · ∞ Unlimited"
+                : isEditing
+                  ? "🛠 Update Project · 50 Tokens"
+                  : "🌐 Build Website / AI Tool · 50 Tokens"}
           </button>
         </div>
 

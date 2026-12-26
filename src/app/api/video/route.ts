@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { GoogleGenAI, Type } from "@google/genai";
-import { isUserVideoPro, VIDEO_MONTHLY_PRICE_USD } from "@/lib/billing";
+import { VIDEO_TOKEN_COST } from "@/lib/music-tokens";
+import { checkAndDeductTokens, refundTokens } from "@/lib/token-wallet";
 import { buildCharacterContextBlock } from "@/lib/character-lore";
 import { persistDataUrlToStorage } from "@/lib/media-storage";
 import {
@@ -1253,18 +1254,6 @@ export async function POST(request: NextRequest) {
       return errorResponse("This account has been suspended.", 403);
     }
 
-    const { isPro } = isUserVideoPro(authData.user);
-    if (!isPro) {
-      return NextResponse.json(
-        {
-          error: `AI Video option requires the Video Pro plan ($${VIDEO_MONTHLY_PRICE_USD}/month).`,
-          code: "VIDEO_PRO_REQUIRED",
-          priceMonthly: VIDEO_MONTHLY_PRICE_USD,
-        },
-        { status: 402 }
-      );
-    }
-
     if (stage === "render") {
       const renderBurst = checkMemoryRateLimit(
         `video-render:${authData.user.id}`,
@@ -1326,6 +1315,29 @@ export async function POST(request: NextRequest) {
 
     if (history.length >= 100) {
       return errorResponse("Conversation limit reached.", 400);
+    }
+
+    // Charge 20 tokens once per video job (on prepare / legacy full call; scene renders are included).
+    const tokenCharge =
+      stage !== "render"
+        ? await checkAndDeductTokens(
+            authData.user.id,
+            authData.user.email,
+            VIDEO_TOKEN_COST,
+            "create an AI video"
+          )
+        : null;
+
+    if (tokenCharge && !tokenCharge.ok) {
+      return NextResponse.json(
+        {
+          error: tokenCharge.error,
+          code: tokenCharge.code || "INSUFFICIENT_TOKENS",
+          tokens: tokenCharge.tokens,
+          required: tokenCharge.required,
+        },
+        { status: tokenCharge.status }
+      );
     }
 
     const geminiKey = process.env.GEMINI_API_KEY || "";
@@ -1427,6 +1439,13 @@ export async function POST(request: NextRequest) {
           .eq("user_id", authData.user.id);
         if (error) {
           console.error(error);
+          if (tokenCharge && tokenCharge.ok && tokenCharge.tokensSpent > 0) {
+            await refundTokens(
+              authData.user.id,
+              tokenCharge.walletMeta,
+              tokenCharge.previousTokens
+            );
+          }
           return errorResponse("Could not prepare video session.", 500);
         }
       } else {
@@ -1441,6 +1460,13 @@ export async function POST(request: NextRequest) {
           .single();
         if (error || !data) {
           console.error(error);
+          if (tokenCharge && tokenCharge.ok && tokenCharge.tokensSpent > 0) {
+            await refundTokens(
+              authData.user.id,
+              tokenCharge.walletMeta,
+              tokenCharge.previousTokens
+            );
+          }
           return errorResponse("Could not create conversation.", 500);
         }
         savedChatId = data.id;
@@ -1455,6 +1481,13 @@ export async function POST(request: NextRequest) {
         audioUrl,
         totalDuration,
         sceneCount,
+        ...(tokenCharge && tokenCharge.ok
+          ? {
+              tokensRemaining: tokenCharge.tokensRemaining,
+              tokensSpent: tokenCharge.tokensSpent,
+              isInfinite: tokenCharge.isInfinite,
+            }
+          : {}),
       });
     }
 
@@ -1668,6 +1701,13 @@ export async function POST(request: NextRequest) {
       videoPack: directorPack,
       summary,
       provider: generated?.provider || "director-only",
+      ...(tokenCharge && tokenCharge.ok
+        ? {
+            tokensRemaining: tokenCharge.tokensRemaining,
+            tokensSpent: tokenCharge.tokensSpent,
+            isInfinite: tokenCharge.isInfinite,
+          }
+        : {}),
     });
   } catch (error) {
     if (error instanceof RequestValidationError) {
